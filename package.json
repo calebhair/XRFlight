@@ -1,0 +1,26 @@
+{
+  "name": "xrflight",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:https": "vite --mode https --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "bake": "node scripts/bake-terrain.ts",
+    "test:flight": "node scripts/test-flight.ts"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "@types/webxr": "^0.5.24",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "iwer": "^2.10.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}
