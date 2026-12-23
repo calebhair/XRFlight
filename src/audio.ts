@@ -29,6 +29,8 @@ export class FlightAudio {
   /** Rounds striking an aircraft: yours is a heavy clang, theirs a light tick. */
   clang() { this.burst('bandpass', 1900, 3.5, 0.12); this.burst('lowpass', 240, 4, 0.18); }
   tick() { this.burst('bandpass', 2600, 1.4, 0.06); }
+  /** A panel switch snapping over. */
+  click() { this.burst('bandpass', 3200, 2.2, 0.03); this.burst('bandpass', 1500, 1.6, 0.04, 0.02); }
   explode(k = 1) { this.burst('lowpass', 420, 5 * k, 1.1); this.burst('lowpass', 120, 6 * k, 1.8, 0.05); }
   /** Two-tone warning. */
   alert() { const c = this.ctx; if (!c) return; for (let i = 0; i < 4; i++) { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + i * 0.16; o.type = 'square'; o.frequency.value = i % 2 ? 620 : 880; g.gain.setValueAtTime(0.09, t); g.gain.setValueAtTime(0.0001, t + 0.12); o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.13); } }

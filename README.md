@@ -61,10 +61,26 @@ wingtip vapour and shock cone.
 - **Peaceful planes** (white and red, pale blue markers) fly around shooting balloons. Hit one and it turns on you (orange marker) until
   45 seconds after your last hit, or until you are 4 km away.
 - **Hostile squads** (crimson, red markers) are off by default; turn on **Hostile squads** in the menu. Three planes chase you once you are
-  airborne. A new squad comes about 18 seconds after the last one is beaten. Each is worth 5 points.
+  airborne. They stay with you unless you leave them more than 7 km behind for 30 seconds, when they cut in ahead of you. They strafe you on the ground
+  too. A new squad comes about 60 seconds after the last one is beaten. Each takes 10 hits and is worth 5 points.
 
-All of them show on the moving map. To hit one, put the green ring on the small circle that leads it. Hull damage repairs itself after
-6 seconds without a hit; at zero you are shot down and the flight restarts. Behaviour and difficulty are in `src/sim/traffic.ts`.
+All of them show on the moving map. To hit one, put the green ring on the small circle that leads it. Hull damage is repaired only
+while you are landed and stopped (about 12 seconds from empty, pausing for 3 seconds after each hit); at zero you are shot down and the flight restarts. Behaviour and difficulty are in `src/sim/traffic.ts`.
+
+## Panel switches
+
+Touch one with a free hand in VR, or click it or press its number on screen. The settings are remembered.
+
+| | Switch | |
+|---|---|---|
+| 1 | AUTO | Left screen changes page by itself: combat when threatened or damaged in the air, nav on approach, otherwise flight |
+| 2-5 | FLIGHT, COMBAT, NAV, ENGINE | Keep the left screen on one page. Flip it again to go back to AUTO |
+| 6 | MAP | Close or wide map |
+| 7 | SIGHT | Gunsight, plane markers and lead circle |
+| 8 | ASSIST | Stability assist |
+| 9 | LIGHT | Brighter instruments |
+
+The warning bar under the page (stall, hull, bandits, boost) is always automatic.
 
 ## Layout
 
@@ -76,6 +92,7 @@ All of them show on the moving map. To hit one, put the green ring on the small 
 
 ## Checks
 
+- `npm run test:panel` – headless check that a VR hand can reach and flip every panel switch.
 - `npm run test:flight` – headless take-off, turn, stall and landing checks.
 - `http://localhost:5173/?emulate` – emulated Quest 3 (dev only). Enter VR and press J to exercise every control.
 - `?lite` – forces the lighter detail level used on standalone headsets.

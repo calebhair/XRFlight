@@ -27,14 +27,16 @@ class Glove {
     }
     this.thumb.position.set(0.018, 0.034, 0.016); this.thumb.add(cap(0.0108, 0.045)); inner.add(this.thumb);
   }
-  update(grip: number, trigger: number, dt: number) {
-    const k = Math.min(1, dt * 16); this.curl[0] += (0.25 + 0.75 * Math.max(grip, trigger) - this.curl[0]) * k; this.curl[1] += (0.25 + 0.75 * grip - this.curl[1]) * k;
+  /** Index fingertip, in the space of the glove's parent. */
+  fingertip(out: Vector3) { this.root.updateWorldMatrix(true, true); this.fingers[0].b.localToWorld(out.set(0, 0, -0.044)); return this.root.parent!.worldToLocal(out); }
+  update(grip: number, trigger: number, dt: number, point = false) {
+    const k = Math.min(1, dt * 16); this.curl[0] += (0.25 + 0.75 * Math.max(grip, trigger) - this.curl[0]) * k; if (point) this.curl[0] += (0.02 - this.curl[0]) * k; if (point) this.curl[1] += (0.85 - this.curl[1]) * k; else this.curl[1] += (0.25 + 0.75 * grip - this.curl[1]) * k;
     for (const f of this.fingers) { const c = f.i === 0 ? this.curl[0] : this.curl[1]; f.a.rotation.y = c * 1.35; f.b.rotation.y = c * 1.75; }
     this.thumb.rotation.set(0.25, 0.35 + this.curl[1] * 0.75, 0);
   }
 }
 
-interface Hand { left: boolean; grip: Group; ray: Group; glove: Glove; source: XRInputSource | null; prev: boolean[]; held: boolean; p0: Vector3; q0: Quaternion; v0: number; roll0: number }
+interface Hand { left: boolean; grip: Group; ray: Group; glove: Glove; source: XRInputSource | null; prev: boolean[]; held: boolean; poked: boolean; p0: Vector3; q0: Quaternion; v0: number; roll0: number }
 
 /**
  * VR flying. Hold either grip to take hold of that hand's control wherever your hand happens to rest:
@@ -55,7 +57,7 @@ export class XRControls {
         const src = e.data; if (!src.gamepad || src.handedness === 'none') return;
         const old = this.hands.findIndex((h) => h.grip === grip); if (old >= 0) this.drop(old);
         const left = src.handedness === 'left', glove = new Glove(left); this.model.group.add(glove.root);
-        this.hands.push({ left, grip, ray, glove, source: src, prev: [], held: false, p0: new Vector3(), q0: new Quaternion(), v0: 0, roll0: 0 });
+        this.hands.push({ left, grip, ray, glove, source: src, prev: [], held: false, poked: false, p0: new Vector3(), q0: new Quaternion(), v0: 0, roll0: 0 });
       });
       ray.addEventListener('disconnected', () => { const k = this.hands.findIndex((h) => h.grip === grip); if (k >= 0) this.drop(k); });
     }
@@ -102,8 +104,13 @@ export class XRControls {
         glove.quaternion.multiply(this.q.setFromAxisAngle(this.d.set(1, 0, 0), h.left ? 0.15 : 0.1));
         if (h.left) { glove.quaternion.multiply(this.q.setFromAxisAngle(this.d.set(0, 0, 1), -1.45)); glove.position.y += 0.006; }
       } else { glove.position.copy(this.p); glove.quaternion.copy(this.q).multiply(GRIP_TO_GLOVE); }
-      h.glove.update(h.held ? 0.92 : squeeze * 0.8, h.held ? 0.8 : trig, dt);
+      // A free hand near the switches points its index finger; touching a lever flips it once.
+      const point = !h.held && !paused && this.model.switches.near(this.p); h.glove.update(h.held ? 0.92 : squeeze * 0.8, h.held ? 0.8 : trig, dt, point);
       if (paused) continue;
+      if (point) {
+        const tip = h.glove.fingertip(this.d), k = this.model.switches.touched(tip);
+        if (h.poked) h.poked = !this.model.switches.clear(tip); else if (k >= 0) { h.poked = true; this.act.flip(k); this.pulse(0.7, 35, h.left ? 'left' : 'right'); }
+      } else h.poked = false;
 
       if (h.left) { pi.yaw += curve(ax, 0.15); if (!h.held) pi.throttle -= curve(ay, 0.2) * dt * 0.7; }
       else if (h.held) pi.trim += curve(ay, 0.4) * dt * 0.25;

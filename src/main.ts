@@ -2,6 +2,7 @@ import {
   ACESFilmicToneMapping, BackSide, DirectionalLight, Group, Matrix4, Mesh, PCFShadowMap, PerspectiveCamera, PMREMGenerator, Quaternion, Scene, ShaderMaterial,
   SphereGeometry, Vector3, WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
+import { AutoPage, flip, newPanel, switchOn } from './aircraft/panel.ts';
 import { AircraftModel, EYE } from './aircraft/model.ts';
 import { FlightAudio } from './audio.ts';
 import { DesktopInput, type Actions } from './input/desktop.ts';
@@ -26,10 +27,11 @@ import { XRMenu, type MenuItem } from './xr/menu.ts';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
 
-const settings = { plane: 'trainer' as PlaneId, time: 'morning', start: 'runway', assist: true, steering: 'normal' as SteeringId, hostiles: false, effects: true, comfort: true, sound: true };
+const settings = { plane: 'trainer' as PlaneId, time: 'morning', start: 'runway', assist: true, steering: 'normal' as SteeringId, hostiles: false, panel: newPanel(), effects: true, comfort: true, sound: true };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('xrflight') ?? '{}')); } catch { /* storage unavailable or corrupt */ }
 if (!(settings.time in TIMES)) settings.time = 'morning';
 if (!PLANE_IDS.includes(settings.plane)) settings.plane = 'trainer';
+settings.panel = { ...newPanel(), ...settings.panel };
 if (!(settings.steering in STEERING)) settings.steering = 'normal';
 const save = () => { try { localStorage.setItem('xrflight', JSON.stringify(settings)); } catch { /* private mode */ } };
 
@@ -117,6 +119,7 @@ async function main() {
     menu: () => setPaused(state === 'flying'), recenter: () => { recenter = 1; if (!renderer.xr.isPresenting) camera.rotation.set(LOOK, 0, 0); },
     restart: () => { if (state !== 'title') { reset(); if (state === 'crashed') state = 'flying'; } }, camera: () => { external = !external; },
     flaps: (d) => { if (state !== 'flying') return; pilot.flapNotch = Math.max(0, Math.min(2, pilot.flapNotch + d)); xr.pulse(0.3, 30, 'right'); if (!renderer.xr.isPresenting) hint(`Flaps ${['up', 'half', 'full'][pilot.flapNotch]}`, 2); },
+    flip: (i) => { if (state !== 'flying') return; const t = i === 7 ? (setAssist(!settings.assist), `Stability assist ${settings.assist ? 'on' : 'off'}`) : flip(settings.panel, i); audio.click(); save(); if (!renderer.xr.isPresenting) hint(t, 1.8); },
     assist: () => { setAssist(!settings.assist); hint(`Stability assist ${settings.assist ? 'on' : 'off'}`, 2); },
   };
   const desk = new DesktopInput(actions), xr = new XRControls(renderer, seat, model, actions);
@@ -128,6 +131,15 @@ async function main() {
   renderer.domElement.addEventListener('pointerdown', (e) => { drag = true; renderer.domElement.setPointerCapture(e.pointerId); });
   renderer.domElement.addEventListener('pointerup', () => { drag = false; }); renderer.domElement.addEventListener('pointercancel', () => { drag = false; });
   renderer.domElement.addEventListener('pointermove', (e) => { if (!drag) return; const k = 0.0035; if (external) { cy -= e.movementX * k; cp = Math.max(-0.3, Math.min(1.3, cp + e.movementY * k)); } else { camera.rotation.y = Math.max(-2.6, Math.min(2.6, camera.rotation.y + e.movementX * k)); camera.rotation.x = Math.max(-1.3, Math.min(1.4, camera.rotation.x + e.movementY * k)); } });
+  // Panel switches can be clicked on screen. A press that turns into a drag is a look around instead.
+  const at = new Vector3(); let downX = 0, downY = 0;
+  const switchAt = (x: number, y: number) => {
+    if (external || state !== 'flying' || renderer.xr.isPresenting) return -1; let best = -1, d = 30;
+    for (let i = 0; i < 9; i++) { model.group.localToWorld(model.switches.tip(i, at)).project(camera); if (at.z > 1) continue; const l = Math.hypot(((at.x + 1) / 2) * innerWidth - x, ((1 - at.y) / 2) * innerHeight - y); if (l < d) { d = l; best = i; } } return best;
+  };
+  renderer.domElement.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; });
+  renderer.domElement.addEventListener('pointerup', (e) => { if (Math.hypot(e.clientX - downX, e.clientY - downY) < 6) { const i = switchAt(e.clientX, e.clientY); if (i >= 0) actions.flip(i); } });
+  renderer.domElement.addEventListener('pointermove', (e) => { if (!drag) renderer.domElement.style.cursor = switchAt(e.clientX, e.clientY) >= 0 ? 'pointer' : ''; });
   addEventListener('resize', () => { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight); for (const c of [camera, chase]) { c.aspect = innerWidth / innerHeight; c.updateProjectionMatrix(); } });
   addEventListener('visibilitychange', () => { if (document.hidden && !renderer.xr.isPresenting) setPaused(true); });
 
@@ -145,7 +157,7 @@ async function main() {
   };
 
   // ---- frame loop
-  const eye = new Vector3(), fwd = new Vector3(), hq = new Quaternion(), m4 = new Matrix4(), lastV = new Vector3(), tmp = new Vector3(); let last = 0, lit = 1, vig = 0, buzz = 0;
+  const autoPage = new AutoPage(); const eye = new Vector3(), fwd = new Vector3(), hq = new Quaternion(), m4 = new Matrix4(), lastV = new Vector3(), tmp = new Vector3(); let last = 0, lit = 1, vig = 0, buzz = 0;
   const ref = () => renderer.xr.getReferenceSpace();
   let hookedRef: XRReferenceSpace | null = null;
 
@@ -197,7 +209,7 @@ async function main() {
     audio.update(ac, state === 'flying');
 
     // Aircraft and cameras
-    model.group.position.copy(ac.pos); model.group.quaternion.copy(ac.quat); model.update(ac, pilot, dt, now); model.gauges.update(ac, pilot, ctl.assist, parked, dt, now, guns.score, traffic);
+    model.group.position.copy(ac.pos); model.group.quaternion.copy(ac.quat); model.update(ac, pilot, dt, now); { const agl = ac.pos.y - data.height(ac.pos.x, ac.pos.z), auto = autoPage.update(ac, pilot, traffic, agl, state === 'flying' ? dt : 0); model.switches.update((i) => switchOn(settings.panel, settings.assist, i), settings.panel.light); model.gauges.update(ac, pilot, ctl.assist, parked, dt, now, guns.score, traffic, settings.panel, auto, agl); }
     const title = state === 'title', out = !presenting && (external || title); model.setExternal(out); let cam = camera;
     if (out) {
       cam = chase; const a = ac.attitude(), h = title ? now * 0.05 + 2.4 : -a.heading + cy, d = (title ? 9.5 : 11 + ac.boost * 1.5) * ac.spec.size, p = title ? 0.11 : cp;
@@ -210,7 +222,7 @@ async function main() {
       veil.position.copy(eye); vu.uDir.value.copy(fwd); eye.applyQuaternion(ac.quat).add(ac.pos); veil.position.copy(eye); fwd.applyQuaternion(ac.quat); vu.uDir.value.copy(fwd);
     }
 
-    trafficView.update(traffic, guns, ac, eye, state === 'flying' ? dt : 0, state === 'flying' || state === 'paused'); gunView.update(guns, ac, eye, state === 'flying' ? dt : 0, state === 'flying' || state === 'paused'); fx.update(ac, eye, state === 'flying' ? dt : 0, settings.effects && !title);
+    const hud = settings.panel.sight && (state === 'flying' || state === 'paused'); trafficView.update(traffic, guns, ac, eye, state === 'flying' ? dt : 0, hud); gunView.update(guns, ac, eye, state === 'flying' ? dt : 0, hud); fx.update(ac, eye, state === 'flying' ? dt : 0, settings.effects && !title);
 
     // Vignette follows felt rotation, quick to close and slow to open.
     const rot = Math.hypot(ac.omega.x * 1.1, ac.omega.y, ac.omega.z * 0.75), wantV = presenting && settings.comfort && state === 'flying' ? Math.min(1, Math.max(0, (rot - 0.22) / 1.1)) : 0;
@@ -233,7 +245,7 @@ async function main() {
   $<HTMLButtonElement>('vr').disabled = !vrOk; $<HTMLButtonElement>('fly').disabled = false;
   $('status').textContent = vrOk ? 'A light aircraft, a mountainous island, and a runway to come back to.' : window.isSecureContext ? 'No VR headset found, so this will run on screen. Open the page in your headset browser to fly in VR.' : 'VR needs an https address or localhost. You can still fly on screen.';
   renderer.setAnimationLoop(frame);
-  if (import.meta.env.DEV) { const { runDevPose, runXrTest } = await import('./dev.ts'); if (params.has('emulate')) runXrTest({ ac, pilot, seat, camera, menuOpen: () => menu.open, getState: () => state, settings }); runDevPose({ ac, pilot, settings, camera, renderer, setTime, setPlane, guns, traffic, start: () => { begin(); }, freeze: () => { state = 'paused'; }, setExternal: (v) => { external = v; } }); }
+  if (import.meta.env.DEV) { const { runDevPose, runXrTest } = await import('./dev.ts'); if (params.has('emulate')) runXrTest({ ac, pilot, seat, camera, menuOpen: () => menu.open, getState: () => state, settings, reach: (i) => { const h = xr.hands.find((x) => !x.left)!; return model.switches.tip(i, new Vector3()).sub(h.glove.fingertip(new Vector3())); } }); runDevPose({ ac, pilot, settings, camera, renderer, setTime, setPlane, guns, traffic, start: () => { begin(); }, freeze: () => { state = 'paused'; }, setExternal: (v) => { external = v; } }); }
   if (import.meta.env.DEV) Object.assign(window, { sim: { ac, ctl, pilot, settings, renderer, camera, seat, model, menu, setTime, reset, clouds, terrain, data, get state() { return state; }, hold: (v: boolean) => { state = v ? 'paused' : 'flying'; } } });
 }
 

@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "bake": "node scripts/bake-terrain.ts",
-    "test:flight": "node scripts/test-flight.ts"
+    "test:flight": "node scripts/test-flight.ts",
+    "test:panel": "node scripts/test-panel.ts"
   },
   "dependencies": {
     "three": "^0.188.0"

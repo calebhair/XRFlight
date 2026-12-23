@@ -3,7 +3,7 @@ import type { PilotInput } from '../sim/controls.ts';
 const clamp = (v: number, a = -1, b = 1) => Math.min(b, Math.max(a, v));
 export const curve = (v: number, dead = 0.08, expo = 0.45) => { const a = Math.max(0, Math.abs(v) - dead) / (1 - dead); return Math.sign(v) * (a * (1 - expo) + a ** 3 * expo); };
 
-export interface Actions { menu(): void; recenter(): void; restart(): void; camera(): void; flaps(d: number): void; assist(): void }
+export interface Actions { menu(): void; recenter(): void; restart(): void; camera(): void; flaps(d: number): void; assist(): void; flip(i: number): void }
 
 /** Keyboard plus gamepad/HOTAS. Both keep working in VR, so a real stick can be used with a PC headset. */
 export class DesktopInput {
@@ -20,7 +20,7 @@ export class DesktopInput {
       if (/^(Arrow|Space|Page)/.test(e.code)) e.preventDefault();
       if (e.repeat) return; this.keys.add(e.code);
       const m: Record<string, () => void> = { Escape: act.menu, KeyM: act.menu, KeyR: act.restart, KeyC: act.camera, KeyF: () => act.flaps(1), KeyV: () => act.flaps(-1), KeyT: act.assist, Home: act.recenter };
-      m[e.code]?.();
+      m[e.code]?.(); const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code); if (n) act.flip(Number(n[1]) - 1);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code)); addEventListener('blur', () => this.keys.clear());
   }

@@ -46,7 +46,7 @@ function apply(c: Ctx, view: string) {
   }
 }
 
-interface XrCtx { ac: Aircraft; pilot: PilotInput; seat: Object3D; camera: PerspectiveCamera; menuOpen(): boolean; getState(): string; settings: { time: string; start: string } }
+interface XrCtx { ac: Aircraft; pilot: PilotInput; seat: Object3D; camera: PerspectiveCamera; menuOpen(): boolean; getState(): string; settings: { time: string; start: string; panel: { page: string; mapNear: boolean } }; reach(i: number): Vector3 }
 /** Development only: with ?emulate, press J in VR to drive emulated Quest controllers through every control and report. */
 export function runXrTest(c: XrCtx) {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -76,6 +76,13 @@ export function runXrTest(c: XrCtx) {
     const f0 = c.pilot.flapNotch; await press(R, 'a-button'); const f1 = c.pilot.flapNotch; await press(R, 'b-button'); ok('A/B move flaps', f1 === Math.min(2, f0 + 1) && c.pilot.flapNotch === f1 - 1, `${f0} ${f1} ${c.pilot.flapNotch}`);
     L.updateButtonValue('trigger', 1); await wait(120); ok('left trigger brakes or boosts', c.pilot.brake + c.pilot.boost > 0.9, `brake ${c.pilot.brake} boost ${c.pilot.boost}`); L.updateButtonValue('trigger', 0);
     R.updateButtonValue('trigger', 1); await wait(120); ok('right trigger fires', c.pilot.fire > 0.9 && c.pilot.boost === 0, c.pilot.fire); R.updateButtonValue('trigger', 0); await wait(90);
+    // Panel switches: point the right hand at the panel and push the fingertip onto a lever.
+    const poke = async (i: number) => {
+      R.position.set(0, 0.72, -0.62); R.quaternion.set(0, 0, 0, 1); await wait(350);
+      for (let k = 0; k < 4; k++) { const d = c.reach(i); R.position.set(R.position.x + d.x, R.position.y + d.y, R.position.z + d.z + 0.05); await wait(90); }
+      R.position.set(R.position.x, R.position.y, R.position.z - 0.055); await wait(200); R.position.set(R.position.x, R.position.y, R.position.z + 0.12); await wait(150);
+    };
+    c.settings.panel.page = 'auto'; await poke(3); ok('finger flips the NAV switch once', c.settings.panel.page === 'nav', c.settings.panel.page); const near = c.settings.panel.mapNear; await poke(5); ok('finger flips the MAP switch once', c.settings.panel.mapNear !== near && c.settings.panel.page === 'nav'); await poke(0); ok('AUTO switch goes back to automatic', c.settings.panel.page === 'auto', c.settings.panel.page);
     // Menu: open, point at the "Time of day" row, select, then resume.
     await press(L, 'y-button'); ok('Y pauses and opens the menu', c.menuOpen() && c.getState() === 'paused');
     const rows = 12, ROW = 0.088, h = ROW * (rows + 1.9), aim = (r: number) => { const y = 1.2 - 0.06 + h / 2 - ROW * (r + 1.65), o = [0.15, 0.95, -0.3], d = new Vector3(-0.1 - o[0], y - o[1], -1.3 - o[2]).normalize(); R.position.set(o[0], o[1], o[2]); const q = new Quaternion().setFromUnitVectors(new Vector3(0, 0, -1), d); R.quaternion.set(q.x, q.y, q.z, q.w); };

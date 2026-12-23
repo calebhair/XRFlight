@@ -8,6 +8,7 @@ import type { PilotInput } from '../sim/controls.ts';
 import type { PlaneSpec } from '../sim/planes.ts';
 import { at, buildExterior, loft, section, shade, type Exterior, type Ring } from './exterior.ts';
 import { Gauges } from './gauges.ts';
+import { SwitchRow } from './switches.ts';
 
 export const EYE = new Vector3(0, 0.79, 0.36);
 export const STICK_PIVOT = new Vector3(0, -0.2, -0.02);
@@ -20,6 +21,7 @@ export const THROTTLE_TRAVEL = 0.18;
 export class AircraftModel {
   readonly group = new Group();
   readonly gauges: Gauges;
+  readonly switches = new SwitchRow();
   readonly stick = new Group();
   readonly throttle = new Group();
   /** Hand anchor frames, used to snap the VR hands onto the controls. */
@@ -60,8 +62,8 @@ export class AircraftModel {
     const hood: Ring[] = [[-0.62, 0.0], [-0.42, 0.012], [-0.325, 0.004], [-0.318, -0.012]].map(([z, dy]) => { const r: Ring = []; for (let i = 0; i <= 20; i++) { const u = (i / 20) * 2 - 1; r.push(new Vector3(u * 0.455, 0.478 + dy - Math.abs(u) ** 5 * 0.07, z)); } return r; });
     const hg = loft(hood, false, () => new Color(0x17191a)); if (hg.getAttribute('normal').getY(31) < 0) { const ix = hg.index!.array; for (let i = 0; i < ix.length; i += 3) { const t = ix[i]; ix[i] = ix[i + 1]; ix[i + 1] = t; } hg.computeVertexNormals(); } hg.setAttribute('uv', new BufferAttribute(new Float32Array(hg.getAttribute('position').count * 2), 2)); add(hg, shell);
     this.gauges = new Gauges(surf, mat); this.gauges.group.position.set(0, 0.305, -0.403); this.gauges.group.rotation.x = -0.13; this.group.add(this.gauges.group);
-    // Switch row, knobs, screws.
-    for (let i = 0; i < 9; i++) { const x = -0.2 + i * 0.05; cyl(0.0075, 0.008, x, 0.167, -0.383, 0x9a9a9a, Math.PI / 2 - 0.13); cyl(0.0032, 0.024, x, 0.172 + (i % 3 ? 0.004 : -0.004), -0.372, 0xc8c8c8, Math.PI / 2 - (i % 3 ? 0.7 : -0.5)); }
+    // The working switches, then dummy knobs and screws.
+    this.group.add(this.switches.group);
     for (const x of [-0.36, -0.3, 0.3, 0.36]) cyl(0.013, 0.022, x, 0.165, -0.374, 0x17181a, Math.PI / 2 - 0.13);
     for (const x of [-0.41, -0.215, 0.215, 0.41]) for (const y of [0.41, 0.19]) cyl(0.004, 0.004, x, y, -0.4 - (y - 0.3) * 0.13, 0xaaaaaa, Math.PI / 2 - 0.13);
     // Seat behind and below the pilot, rudder pedals, centre tunnel, gaiter.
