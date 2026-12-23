@@ -8,6 +8,8 @@ import { DesktopInput, type Actions } from './input/desktop.ts';
 import { Aircraft } from './sim/aircraft.ts';
 import { ControlSystem, newPilotInput, resolveTrigger, STEERING, trimForSpeed, type SteeringId } from './sim/controls.ts';
 import { Gunnery } from './sim/gunnery.ts';
+import { Traffic } from './sim/traffic.ts';
+import { TrafficView } from './world/trafficView.ts';
 import { PLANE_IDS, PLANES, type PlaneId } from './sim/planes.ts';
 import { applyTimeOfDay, TIMES, U } from './world/atmosphere.ts';
 import { Clouds } from './world/clouds.ts';
@@ -24,7 +26,7 @@ import { XRMenu, type MenuItem } from './xr/menu.ts';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
 
-const settings = { plane: 'trainer' as PlaneId, time: 'morning', start: 'runway', assist: true, steering: 'normal' as SteeringId, effects: true, comfort: true, sound: true };
+const settings = { plane: 'trainer' as PlaneId, time: 'morning', start: 'runway', assist: true, steering: 'normal' as SteeringId, hostiles: false, effects: true, comfort: true, sound: true };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('xrflight') ?? '{}')); } catch { /* storage unavailable or corrupt */ }
 if (!(settings.time in TIMES)) settings.time = 'morning';
 if (!PLANE_IDS.includes(settings.plane)) settings.plane = 'trainer';
@@ -50,7 +52,7 @@ async function main() {
   scene.add(terrain.mesh, trees.group, structures.group, sky, clouds.mesh);
 
   const ac = new Aircraft(data), ctl = new ControlSystem(), pilot = newPilotInput(), audio = new FlightAudio();
-  const guns = new Gunnery(data), gunView = new GunneryView(), fx = new SpeedFx(); scene.add(gunView.group, fx.group); ctl.steering = STEERING[settings.steering];
+  const guns = new Gunnery(data), gunView = new GunneryView(), fx = new SpeedFx(), traffic = new Traffic(data, guns), trafficView = new TrafficView(); scene.add(gunView.group, fx.group, trafficView.group); traffic.hostiles = settings.hostiles; ctl.steering = STEERING[settings.steering];
   ac.wind.set(1.6, 0, 2.6);
   const model = new AircraftModel(noise, terrain.uniforms.uSurf, terrain.uniforms.uMat); scene.add(model.group);
   const setPlane = () => { const s = (ac.spec = PLANES[settings.plane]), u = terrain.uniforms; model.setPlane(s); u.uAcWing.value.fromArray(s.shadow[0]); u.uAcBody.value.fromArray(s.shadow[1]); }; setPlane();
@@ -64,9 +66,9 @@ async function main() {
 
   // Comfort vignette and fade share one head-centred sphere. The cockpit sits inside it, so only the outside world dims.
   const veil = new Mesh(new SphereGeometry(6, 32, 16), new ShaderMaterial({
-    side: BackSide, transparent: true, depthWrite: false, uniforms: { uV: { value: 0 }, uF: { value: 0 }, uDir: { value: new Vector3(0, 0, -1) } },
+    side: BackSide, transparent: true, depthWrite: false, uniforms: { uV: { value: 0 }, uF: { value: 0 }, uHurt: { value: 0 }, uDir: { value: new Vector3(0, 0, -1) } },
     vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-    fragmentShader: 'varying vec3 vD; uniform float uV, uF; uniform vec3 uDir; void main(){ float a = acos(clamp(dot(normalize(vD), uDir), -1., 1.)); float e = mix(1.25, .5, uV); gl_FragColor = vec4(vec3(.004), max(smoothstep(e, e + .22, a) * min(1., uV * 4.) * .94, uF)); }',
+    fragmentShader: 'varying vec3 vD; uniform float uV, uF, uHurt; uniform vec3 uDir; void main(){ float a = acos(clamp(dot(normalize(vD), uDir), -1., 1.)); float e = mix(1.25, .5, uV); float k = max(smoothstep(e, e + .22, a) * min(1., uV * 4.) * .94, uF), h = uHurt * smoothstep(.35, 1., a) * .6 * (1. - uF); gl_FragColor = vec4(mix(vec3(.004), vec3(.55, .01, .0), h / max(.001, max(h, k))), max(h, k)); }',
   })); veil.frustumCulled = false; veil.renderOrder = 50; scene.add(veil);
   const vu = (veil.material as ShaderMaterial).uniforms;
 
@@ -78,14 +80,14 @@ async function main() {
   };
 
   // ---- flight state
-  let state: 'title' | 'flying' | 'paused' | 'crashed' = 'title', parked = true, crashT = 0, now = 0, external = false, hintUntil = 0, wasSuper = false;
+  let state: 'title' | 'flying' | 'paused' | 'crashed' = 'title', parked = true, crashT = 0, now = 0, external = false, hintUntil = 0, wasSuper = false, hurt = 0;
   const hint = (t: string, s = 4) => { $('hint').textContent = t; $('hint').hidden = false; hintUntil = now + s; };
   const seedTrim = () => { pilot.trim = trimForSpeed(Math.max(ac.spec.slow, ac.ias), ac.spec); };
   const reset = () => {
     Object.assign(pilot, newPilotInput()); ctl.assist = settings.assist; ctl.reset(); Object.assign(ac.surf, { elevator: 0, aileron: 0, rudder: 0, flaps: 0 }); ac.omega.set(0, 0, 0);
     if (settings.start === 'runway') { ac.reset(0, RUNWAY.elev + 1.075, RUNWAY.halfLen - 45, 0, 0); ac.power = 0; ac.rpm = 700; parked = true; pilot.flapNotch = 1; ac.surf.flaps = 0.5; }
     else { ac.reset(1400, 760, 4200, 338, ac.spec.cruise); ac.ias = ac.spec.cruise; pilot.throttle = 0.6; ac.power = 0.6; ac.rpm = 2200; parked = false; seedTrim(); ctl.reset(pilot.trim * 0.5, true); }
-    crashT = 0; wasSuper = false; guns.reset(ac); fx.reset();
+    crashT = 0; wasSuper = false; guns.reset(ac); traffic.reset(ac); fx.reset(); hurt = 0;
   };
 
   // ---- options, shared by the page and the in-headset menu
@@ -96,6 +98,7 @@ async function main() {
     { label: 'Time of day', value: () => TIMES[settings.time].name, run: () => { settings.time = cycle(Object.keys(TIMES), settings.time); setTime(); save(); } },
     { label: 'Start from', value: () => (settings.start === 'runway' ? 'Runway' : 'In the air'), run: () => { settings.start = cycle(['runway', 'air'], settings.start); save(); reset(); } },
     { label: 'Stability assist', value: () => onOff(settings.assist), run: () => setAssist(!settings.assist) },
+    { label: 'Hostile squads', value: () => onOff(settings.hostiles), run: () => { settings.hostiles = !settings.hostiles; traffic.setHostiles(settings.hostiles); save(); } },
     { label: 'Steering', value: () => STEERING[settings.steering].name, run: () => { settings.steering = cycle(Object.keys(STEERING) as SteeringId[], settings.steering); ctl.steering = STEERING[settings.steering]; save(); } },
     { label: 'Speed effects', value: () => onOff(settings.effects), run: () => { settings.effects = !settings.effects; save(); } },
     { label: 'Comfort vignette (VR)', value: () => onOff(settings.comfort), run: () => { settings.comfort = !settings.comfort; save(); } },
@@ -174,8 +177,18 @@ async function main() {
 
     // Simulation
     if (state === 'flying') {
-      ctl.update(dt, ac, pilot); ac.update(dt); guns.update(dt, ac, pilot.fire > 0.4);
-      for (const e of guns.events) if (e.kind === 'shot') { audio.shot(); xr.pulse(0.4, 25, 'right'); } else if (e.kind === 'pop') { audio.pop(); xr.pulse(0.8, 70); if (!presenting) hint(`Hit! ${guns.score}`, 1.2); }
+      ctl.update(dt, ac, pilot); ac.update(dt); guns.update(dt, ac, pilot.fire > 0.4); traffic.update(dt, ac); hurt = Math.max(0, hurt - dt * 2.2);
+      const say = (t: string, s: number) => { if (!presenting) hint(t, s); };
+      for (const e of guns.events) {
+        const near = Math.max(0, 1 - e.p.distanceTo(ac.pos) / 1600);
+        if (e.kind === 'shot') { if (e.mine) { audio.shot(); xr.pulse(0.4, 25, 'right'); } else if (near > 0.3) audio.shot(near * near * 0.5); }
+        else if (e.kind === 'pop') { if (e.mine) { audio.pop(); xr.pulse(0.8, 70); say(`Hit! ${guns.score}`, 1.2); } else if (near > 0.2) audio.pop(near * 0.5); }
+        else if (e.kind === 'hit') { audio.tick(); xr.pulse(0.6, 35, 'right'); }
+        else if (e.kind === 'hurt') { hurt = 1; audio.clang(); xr.pulse(0.9, 110); }
+        else if (e.kind === 'boom') { if (near > 0.05 || e.mine) audio.explode(Math.max(0.25, near)); if (e.mine) { xr.pulse(1, 160); say(e.color ? `Shot down! ${guns.score}` : 'You shot down a peaceful plane', 2); } }
+        else if (e.kind === 'angry') { audio.alert(); say('Now they are shooting back!', 2.5); }
+        else if (e.kind === 'squad') { audio.alert(); xr.pulse(0.6, 200); say('Hostile squad behind you!', 3); }
+      }
       if (ac.mach > 1.005 && !wasSuper) { wasSuper = true; audio.boom(); xr.pulse(1, 220); if (!presenting) hint('Supersonic!', 2.5); } else if (ac.mach < 0.97) wasSuper = false;
       if (ac.touchdown > 0.3) { audio.thump(ac.touchdown); xr.pulse(Math.min(1, 0.3 + ac.touchdown * 0.35), 90); }
       buzz -= dt; if (buzz <= 0) { const b = ac.stall > 0.25 ? 0.5 * ac.stall + 0.15 : ac.onGround && ac.groundSpeed > 4 ? Math.min(0.18, ac.groundSpeed * 0.006) : ac.boost * 0.22; if (b) xr.pulse(b, 55, 'right'); buzz = 0.06; }
@@ -184,7 +197,7 @@ async function main() {
     audio.update(ac, state === 'flying');
 
     // Aircraft and cameras
-    model.group.position.copy(ac.pos); model.group.quaternion.copy(ac.quat); model.update(ac, pilot, dt, now); model.gauges.update(ac, pilot, ctl.assist, parked, dt, now, guns.score);
+    model.group.position.copy(ac.pos); model.group.quaternion.copy(ac.quat); model.update(ac, pilot, dt, now); model.gauges.update(ac, pilot, ctl.assist, parked, dt, now, guns.score, traffic);
     const title = state === 'title', out = !presenting && (external || title); model.setExternal(out); let cam = camera;
     if (out) {
       cam = chase; const a = ac.attitude(), h = title ? now * 0.05 + 2.4 : -a.heading + cy, d = (title ? 9.5 : 11 + ac.boost * 1.5) * ac.spec.size, p = title ? 0.11 : cp;
@@ -197,11 +210,11 @@ async function main() {
       veil.position.copy(eye); vu.uDir.value.copy(fwd); eye.applyQuaternion(ac.quat).add(ac.pos); veil.position.copy(eye); fwd.applyQuaternion(ac.quat); vu.uDir.value.copy(fwd);
     }
 
-    gunView.update(guns, ac, eye, state === 'flying' ? dt : 0, state === 'flying' || state === 'paused'); fx.update(ac, eye, state === 'flying' ? dt : 0, settings.effects && !title);
+    trafficView.update(traffic, guns, ac, eye, state === 'flying' ? dt : 0, state === 'flying' || state === 'paused'); gunView.update(guns, ac, eye, state === 'flying' ? dt : 0, state === 'flying' || state === 'paused'); fx.update(ac, eye, state === 'flying' ? dt : 0, settings.effects && !title);
 
     // Vignette follows felt rotation, quick to close and slow to open.
     const rot = Math.hypot(ac.omega.x * 1.1, ac.omega.y, ac.omega.z * 0.75), wantV = presenting && settings.comfort && state === 'flying' ? Math.min(1, Math.max(0, (rot - 0.22) / 1.1)) : 0;
-    vig += (wantV - vig) * Math.min(1, dt * (wantV > vig ? 5 : 1.6)); vu.uV.value = vig; const fade = state === 'crashed' ? Math.min(1, crashT * 1.6) : Math.max(0, vu.uF.value - dt * 1.5); vu.uF.value = fade; veil.visible = vig > 0.01 || fade > 0.01; (veil.material as ShaderMaterial).depthTest = fade <= 0.01;
+    vig += (wantV - vig) * Math.min(1, dt * (wantV > vig ? 5 : 1.6)); vu.uV.value = vig; const fade = state === 'crashed' ? Math.min(1, crashT * 1.6) : Math.max(0, vu.uF.value - dt * 1.5); vu.uF.value = fade; vu.uHurt.value = hurt; veil.visible = vig > 0.01 || fade > 0.01 || hurt > 0.01; (veil.material as ShaderMaterial).depthTest = fade <= 0.01;
 
     // World
     U.uTime.value = now; U.uEye.value.copy(eye); structures.update(eye, ac.wind, now); trees.update(eye, title ? 12 : 3); clouds.update(eye, state === 'paused' ? 0 : dt);
@@ -220,7 +233,7 @@ async function main() {
   $<HTMLButtonElement>('vr').disabled = !vrOk; $<HTMLButtonElement>('fly').disabled = false;
   $('status').textContent = vrOk ? 'A light aircraft, a mountainous island, and a runway to come back to.' : window.isSecureContext ? 'No VR headset found, so this will run on screen. Open the page in your headset browser to fly in VR.' : 'VR needs an https address or localhost. You can still fly on screen.';
   renderer.setAnimationLoop(frame);
-  if (import.meta.env.DEV) { const { runDevPose, runXrTest } = await import('./dev.ts'); if (params.has('emulate')) runXrTest({ ac, pilot, seat, camera, menuOpen: () => menu.open, getState: () => state, settings }); runDevPose({ ac, pilot, settings, camera, renderer, setTime, setPlane, guns, start: () => { begin(); }, freeze: () => { state = 'paused'; }, setExternal: (v) => { external = v; } }); }
+  if (import.meta.env.DEV) { const { runDevPose, runXrTest } = await import('./dev.ts'); if (params.has('emulate')) runXrTest({ ac, pilot, seat, camera, menuOpen: () => menu.open, getState: () => state, settings }); runDevPose({ ac, pilot, settings, camera, renderer, setTime, setPlane, guns, traffic, start: () => { begin(); }, freeze: () => { state = 'paused'; }, setExternal: (v) => { external = v; } }); }
   if (import.meta.env.DEV) Object.assign(window, { sim: { ac, ctl, pilot, settings, renderer, camera, seat, model, menu, setTime, reset, clouds, terrain, data, get state() { return state; }, hold: (v: boolean) => { state = v ? 'paused' : 'flying'; } } });
 }
 

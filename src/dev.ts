@@ -4,9 +4,10 @@ import { Euler, Quaternion, Vector3 } from 'three';
 import type { Aircraft } from './sim/aircraft.ts';
 import type { PilotInput } from './sim/controls.ts';
 import type { Gunnery } from './sim/gunnery.ts';
+import type { Traffic } from './sim/traffic.ts';
 import { PLANES, type PlaneId } from './sim/planes.ts';
 
-interface Ctx { ac: Aircraft; pilot: PilotInput; settings: { time: string; plane: PlaneId }; camera: PerspectiveCamera; renderer: WebGLRenderer; setTime(): void; guns: Gunnery; setPlane(): void; start(): void; freeze(): void; setExternal(v: boolean): void }
+interface Ctx { ac: Aircraft; pilot: PilotInput; settings: { time: string; plane: PlaneId }; camera: PerspectiveCamera; renderer: WebGLRenderer; setTime(): void; guns: Gunnery; traffic: Traffic; setPlane(): void; start(): void; freeze(): void; setExternal(v: boolean): void }
 
 const VIEWS = [
   'pose=1400,760,4200,338,2,0&freeze&look=0,-50&time=morning',
@@ -20,7 +21,7 @@ const VIEWS = [
 /**
  * Development only: jump straight to a view for visual checks, e.g.
  * #pose=0,900,3000,350,-3,15&look=20,-10&time=sunset&freeze   (x, altitude, z, heading, pitch, bank)
- * Add &plane=trainer|racer|jet, &boost, &fire, &mach=1, &g=5, &ext for the chase camera and &stats for a frame-cost readout. With any pose loaded, N steps through VIEWS.
+ * Add &plane=trainer|racer|jet, &bots (planes close ahead), &boost, &fire, &mach=1, &g=5, &ext for the chase camera and &stats for a frame-cost readout. With any pose loaded, N steps through VIEWS.
  */
 export function runDevPose(c: Ctx) {
   let i = 0; const first = location.hash.slice(1); if (!first) return;
@@ -34,7 +35,9 @@ function apply(c: Ctx, view: string) {
   if (p) {
     c.start(); c.ac.reset(p[0], p[1], p[2], p[3] ?? 0, c.ac.spec.cruise); c.ac.quat.setFromEuler(new Euler((p[4] ?? 0) * D, -(p[3] ?? 0) * D, -(p[5] ?? 0) * D, 'YXZ'));
     c.pilot.throttle = 0.6; c.pilot.flapNotch = 0; c.ac.rpm = 2200; c.ac.ias = c.ac.spec.cruise; c.ac.boost = q.has('boost') ? 1 : 0; c.ac.airspeed = c.ac.spec.cruise; c.ac.mach = Number(q.get('mach') ?? 0); c.ac.gLoad = Number(q.get('g') ?? 1);
-    c.guns.reset(c.ac); if (q.has('fire')) for (let k = 0; k < 60; k++) c.guns.update(1 / 72, c.ac, true); if (q.has('freeze')) c.freeze(); c.setExternal(q.has('ext'));
+    c.guns.reset(c.ac); c.traffic.reset(c.ac);
+    if (q.has('bots')) c.traffic.bots.forEach((b, k) => { b.state = b.peaceful ? 'calm' : 'hostile'; b.hp = 40; b.p.set((k - 3) * 11, 3 + (k % 2) * 5, -45 - k * 9).applyQuaternion(c.ac.quat).add(c.ac.pos); b.quat.copy(c.ac.quat).multiply(new Quaternion().setFromEuler(new Euler(0.1, (k - 3) * 0.5, (k - 3) * 0.2))); b.fwd.set(0, 0, -1).applyQuaternion(b.quat); b.speed = c.ac.spec.cruise; b.v.copy(b.fwd).multiplyScalar(b.speed); });
+    if (q.has('fire')) for (let k = 0; k < 60; k++) c.guns.update(1 / 72, c.ac, true); if (q.has('freeze')) c.freeze(); c.setExternal(q.has('ext'));
   }
   const l = nums('look') ?? [0, -7]; c.camera.rotation.set((l[1] ?? 0) * D, -l[0] * D, 0); if (q.has('fov')) { c.camera.fov = Number(q.get('fov')); c.camera.updateProjectionMatrix(); }
   if (q.has('stats') && !document.getElementById('stats')) {
@@ -75,7 +78,7 @@ export function runXrTest(c: XrCtx) {
     R.updateButtonValue('trigger', 1); await wait(120); ok('right trigger fires', c.pilot.fire > 0.9 && c.pilot.boost === 0, c.pilot.fire); R.updateButtonValue('trigger', 0); await wait(90);
     // Menu: open, point at the "Time of day" row, select, then resume.
     await press(L, 'y-button'); ok('Y pauses and opens the menu', c.menuOpen() && c.getState() === 'paused');
-    const rows = 11, ROW = 0.095, h = ROW * (rows + 1.9), aim = (r: number) => { const y = 1.2 - 0.06 + h / 2 - ROW * (r + 1.65), o = [0.15, 0.95, -0.3], d = new Vector3(-0.1 - o[0], y - o[1], -1.3 - o[2]).normalize(); R.position.set(o[0], o[1], o[2]); const q = new Quaternion().setFromUnitVectors(new Vector3(0, 0, -1), d); R.quaternion.set(q.x, q.y, q.z, q.w); };
+    const rows = 12, ROW = 0.088, h = ROW * (rows + 1.9), aim = (r: number) => { const y = 1.2 - 0.06 + h / 2 - ROW * (r + 1.65), o = [0.15, 0.95, -0.3], d = new Vector3(-0.1 - o[0], y - o[1], -1.3 - o[2]).normalize(); R.position.set(o[0], o[1], o[2]); const q = new Quaternion().setFromUnitVectors(new Vector3(0, 0, -1), d); R.quaternion.set(q.x, q.y, q.z, q.w); };
     const t = c.settings.time; aim(3); await wait(200); await press(R, 'trigger'); await wait(900); ok('ray selects a menu row', c.settings.time !== t, c.settings.time);
     if (e.shiftKey) { aim(5); await wait(300); show(); return; }
     aim(0); await wait(200); await press(R, 'trigger'); ok('Resume closes the menu', !c.menuOpen() && c.getState() === 'flying');

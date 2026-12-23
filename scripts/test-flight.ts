@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { RUNWAY } from '../src/world/layout.ts';
 import { TerrainData } from '../src/world/terrainData.ts';
+import { Traffic, isFlying } from '../src/sim/traffic.ts';
 import { Gunnery } from '../src/sim/gunnery.ts';
 import { PLANES, type PlaneId } from '../src/sim/planes.ts';
 import { Aircraft, type Ground } from '../src/sim/aircraft.ts';
@@ -72,9 +73,35 @@ for (const id of ['trainer', 'racer', 'jet'] as const) { const ac = new Aircraft
   const hit = g.score === 1; const b = g.balloons[1]; b.wait = 0; b.p.copy(ac.pos); g.update(1 / 72, ac, false); check(`${id}: guns hit what the sight marks`, hit && shots > 0 && shots <= 2 && g.score === 2, `popped after ${at.toFixed(2)}s with ${shots} rounds, then by flying through`);
   g.balloons.forEach((x) => { x.wait = 99; }); let n = 0, dust = 0; ac.reset(0, 300, 0, 0, 60, -30); for (let t = 0; t < 2; t += 1 / 72) { g.update(1 / 72, ac, t < 1); for (const e of g.events) { if (e.kind === 'shot') n++; if (e.kind === 'dust') dust++; } } check(`${id}: rate of fire and ground hits`, n >= 17 && n <= 20 && dust === n, `${n} rounds in 1s, ${dust} hit the ground`); }
 { const ac = new Aircraft(flat); ac.reset(0, 40, 0, 90, 60); const g = new Gunnery(flat); g.reset(ac); const ok = g.balloons.every((b) => b.p.y >= 60 && b.p.x > 0 && b.p.distanceTo(ac.pos) > 600); check('balloons appear ahead and clear of the ground', ok, ''); }
+// ---- other aircraft
+function seeded(n: number) { return () => { n = (n * 1664525 + 1013904223) >>> 0; return n / 4294967296; }; }
+function sky(id: PlaneId, seed: number, hostile: boolean, ground: Ground = flat) {
+  const ac = new Aircraft(ground), cs = new ControlSystem(), p = newPilotInput(), rnd = seeded(seed), g = new Gunnery(ground, rnd), tr = new Traffic(ground, g, rnd), S = PLANES[id]; ac.spec = S; ac.turbulence = 0; tr.hostiles = hostile;
+  ac.reset(0, 900, 0, 0, S.cruise); cs.reset(trimForSpeed(S.cruise, S) * 0.5, true); p.throttle = 0.8; g.reset(ac); tr.reset(ac); const n: Record<string, number> = {}; let time = 0;
+  const run = (sec: number, fn?: (t: number) => void) => { for (let t = 0; t < sec && !ac.crashed; t += 1 / 72) { fn?.(t); cs.update(1 / 72, ac, p); ac.update(1 / 72); g.update(1 / 72, ac, p.fire > 0.4); tr.update(1 / 72, ac); for (const e of g.events) { const k = e.kind + (e.mine ? '+' : ''); n[k] = (n[k] ?? 0) + 1; } time += 1 / 72; } };
+  return { ac, p, g, tr, n, run, time: () => time };
+}
+for (const id of ['trainer', 'racer', 'jet'] as const) {
+  { const s = sky(id, 5, false); s.run(150); check(`${id}: peaceful planes pop balloons and leave you alone`, (s.n.pop ?? 0) >= 3 && s.tr.hull === 100 && !s.n.squad && s.tr.bots.every((b) => b.state === 'calm' || b.peaceful === false), `${s.n.pop ?? 0} popped in 150s, ${s.n.shot ?? 0} shots`); }
+  { let hurt = 0, others = true, calm = true; for (let k = 0; k < 6; k++) { const s = sky(id, 20 + k, false); s.run(1); const b = s.tr.bots[0]; b.p.copy(s.ac.pos).add({ x: 0, y: 20, z: 500 } as never); s.g.events.length = 0; s.g.events.push({ kind: 'hit', p: b.p.clone(), color: 0, mine: true }); s.tr.update(1 / 72, s.ac); if (b.state !== 'angry') others = false; s.run(40, () => { if (s.tr.bots.slice(1, 4).some((o) => o.state === 'angry')) others = false; }); hurt += s.n.hurt ?? 0; s.run(12); if (!s.ac.crashed && b.state !== 'calm') calm = false; }
+    check(`${id}: a peaceful plane you hit fights back, then calms down`, hurt > 6 && others && calm, `${(hurt / 6).toFixed(1)} hits on you per 40s; only the one you hit=${others}; calms=${calm}`); }
+  { const why: string[] = []; const life = (evade: boolean) => { const l: number[] = []; for (let k = 0; k < 10; k++) { const s = sky(id, 40 + k, true); s.run(150, (t) => { if (evade) { const bank = s.ac.attitude().bank * D, want = Math.sin(t * 0.35) > 0 ? 62 : -62; s.p.roll = Math.max(-1, Math.min(1, (want - bank) / 40)); s.p.pitch = Math.abs(bank) > 45 ? Math.max(-0.3, Math.min(0.5, (0 - s.ac.vel.y) * 0.05)) : 0; } }); l.push(s.time()); why.push(`${s.ac.crashed ?? 'alive'}/${s.n.hurt ?? 0}`); } return l.sort((a, b) => a - b); }; const a = life(false), b = life(true);
+    check(`${id}: hostile squad is dangerous but survivable`, a[5] > 25 && a[5] < 75 && b[5] >= a[5] * (id === 'trainer' ? 0.8 : 1.3), `median survival ${a[5].toFixed(0)}s flying straight (${a[0].toFixed(0)}..${a[9].toFixed(0)}), ${b[5].toFixed(0)}s evading; both include about 8s before they arrive ${process.env.WHY ? why.join() : ''}`); }
+}
+{ const s = sky('jet', 8, true); s.p.throttle = 1; s.run(14); s.p.boost = 1; s.run(60); check('jet: boost outruns a squad', s.tr.hull > 60 && !s.ac.crashed, `hull ${s.tr.hull.toFixed(0)}% after a minute on boost`); }
+{ const s = sky('jet', 3, true); s.run(9); const first = s.tr.bots.filter((b) => b.state === 'hostile').length; s.tr.bots.forEach((b, i) => { if (!b.peaceful) for (let k = 0; k < 4; k++) s.g.events.push({ kind: 'hit', p: b.p.clone(), color: i, mine: true }); }); s.tr.update(1 / 72, s.ac); const dead = s.tr.bots.every((b) => b.state !== 'hostile'), pts = s.g.score; s.ac.vel.multiplyScalar(1); s.run(24); const again = s.tr.bots.filter((b) => b.state === 'hostile').length; s.tr.setHostiles(false); s.run(25);
+  check('squads of three, scored, replaced, and gone when switched off', first === 3 && dead && pts >= 15 && again === 3 && !s.tr.bots.some((b) => b.state === 'hostile'), `${first} arrive, score ${pts}, then ${again} more`); }
+{ let hits = 0; for (const [vx, vz] of [[60, 0], [-80, 30], [0, -70], [40, 90]]) { const s = sky('racer', 9, false), b = s.tr.bots[0], ac = s.ac; s.tr.bots.forEach((o) => { if (o !== b) o.state = 'gone'; o.wait = 99; }); s.g.balloons.forEach((x) => { x.wait = 99; }); b.p.set(60, 930, -520); b.v.set(vx, 0, vz); b.speed = b.v.length();
+  // Turn the nose until the ring covers the lead circle, then fire once per gun.
+  for (let k = 0; k < 6; k++) { const want = s.g.leadPoint(ac, b.p, b.v, b.err).clone().sub(ac.pos).normalize(), have = s.g.aimPoint(ac, b.err).clone().sub(ac.pos).normalize(); ac.quat.premultiply(ac.quat.clone().setFromUnitVectors(have, want)); }
+  let hit = false; for (let t = 0; t < 1.5; t += 1 / 72) { s.g.update(1 / 72, ac, t < 0.05); if (s.g.events.some((e) => e.kind === 'hit')) hit = true; b.p.addScaledVector(b.v, 1 / 72); } if (hit) hits++; }
+  check('ring on the lead circle hits a moving plane', hits === 4, `${hits} of 4 crossing targets`); }
 { const url = URL.createObjectURL(new Blob([readFileSync(new URL('../public/terrain.bin', import.meta.url))])), data = await TerrainData.load(url);
   for (const id of ['trainer', 'racer', 'jet'] as const) { const S = PLANES[id];
   const ac = new Aircraft(data), cs = new ControlSystem(), p = newPilotInput(); ac.spec = S; ac.wind.set(1.6, 0, 2.6); ac.reset(0, RUNWAY.elev + 1.075, RUNWAY.halfLen - 45, 0, 0); p.throttle = 1; p.flapNotch = 1; let off = 0, x = 0, z = 0;
   for (let t = 0; t < (id === 'trainer' ? 60 : 30) && !ac.crashed; t += 1 / 72) { p.pitch = ac.ias * KT > S.rotate && ac.attitude().pitch * D < 7 ? 0.45 : 0; if (!off && ac.pos.y > RUNWAY.elev + 3) { off = t; x = ac.pos.x; z = ac.pos.z; } cs.update(1 / 72, ac, p); ac.update(1 / 72); }
   check(`${id}: take-off from the real runway in wind`, off > 0 && Math.abs(x) < RUNWAY.halfWidth && z > -RUNWAY.halfLen && !ac.crashed && ac.pos.y > 150, `lift-off ${off.toFixed(1)}s, ${x.toFixed(1)}m off centreline, ${(RUNWAY.halfLen + z).toFixed(0)}m of runway left; ${st(ac)}`); } }
+{ const data = await TerrainData.load(URL.createObjectURL(new Blob([readFileSync(new URL('../public/terrain.bin', import.meta.url))]))); let low = 1e9, bad = 0, under = 0, n = 0; const t0 = performance.now(); let steps = 0;
+  for (const id of ['trainer', 'jet'] as const) for (let k = 0; k < 4; k++) { const s = sky(id, 70 + k, true, data); s.ac.reset(-4000 + k * 2500, 1500, 3000 - k * 2500, k * 80, PLANES[id].cruise); s.tr.reset(s.ac); s.run(90, () => { s.tr.hull = 100; steps++; for (const b of s.tr.bots) if (isFlying(b)) { const h = b.p.y - data.height(b.p.x, b.p.z); n++; low = Math.min(low, h); if (h < 12.5) under++; if (!Number.isFinite(b.p.x + b.quat.x + b.speed)) bad++; } }); }
+  check('planes stay clear of the mountains', !bad && under / n < 0.004, `lowest ${low.toFixed(0)}m, at the floor ${((under / n) * 100).toFixed(2)}% of the time, ${((performance.now() - t0) / steps).toFixed(3)}ms a frame for everything`); }
 console.log(fail ? `${fail} failed` : 'all passed'); process.exit(fail ? 1 : 0);

@@ -52,9 +52,19 @@ Each aircraft is one entry in `src/sim/planes.ts` (how it flies) and one in `src
 
 ## Shooting and effects
 
-Balloons appear ahead of you wherever you fly. The green sight marks where rounds will be 500 m out. Hits are counted on the left screen
+Balloons appear ahead of you wherever you fly. The green sight marks where rounds will be 500 m out. Points are counted on the left screen
 and reset with the flight. **Steering** (Gentle, Normal, Sharp) sets stick sensitivity. **Speed effects** turns off the streaks,
 wingtip vapour and shock cone.
+
+## Other aircraft
+
+- **Peaceful planes** (white and red, pale blue markers) fly around shooting balloons. Hit one and it turns on you (orange marker) until
+  45 seconds after your last hit, or until you are 4 km away.
+- **Hostile squads** (crimson, red markers) are off by default; turn on **Hostile squads** in the menu. Three planes chase you once you are
+  airborne. A new squad comes about 18 seconds after the last one is beaten. Each is worth 5 points.
+
+All of them show on the moving map. To hit one, put the green ring on the small circle that leads it. Hull damage repairs itself after
+6 seconds without a hit; at zero you are shot down and the flight restarts. Behaviour and difficulty are in `src/sim/traffic.ts`.
 
 ## Layout
 

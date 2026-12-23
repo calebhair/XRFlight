@@ -25,9 +25,15 @@ export class FlightAudio {
   private burst(type: BiquadFilterType, freq: number, level: number, decay: number, delay = 0) {
     const c = this.ctx; if (!c) return; const t = c.currentTime + delay, n = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain(); n.buffer = this.buf; n.loop = true; f.type = type; f.frequency.value = freq; g.gain.setValueAtTime(level, t); g.gain.exponentialRampToValueAtTime(0.001, t + decay); n.connect(f).connect(g).connect(this.master); n.start(t, Math.random() * 2, decay + 0.05);
   }
-  shot() { this.burst('lowpass', 1500, 1.3, 0.09); this.burst('lowpass', 180, 1.6, 0.07); }
-  pop() {
-    this.burst('highpass', 900, 1.6, 0.16); const c = this.ctx; if (!c) return; const o = c.createOscillator(), g = c.createGain(), t = c.currentTime; o.type = 'triangle'; o.frequency.setValueAtTime(660, t); o.frequency.setValueAtTime(990, t + 0.07); g.gain.setValueAtTime(0.35, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.35); o.connect(g).connect(this.master); o.start(); o.stop(t + 0.4);
+  shot(k = 1) { this.burst('lowpass', 1500, 1.3 * k, 0.09); this.burst('lowpass', 180, 1.6 * k, 0.07); }
+  /** Rounds striking an aircraft: yours is a heavy clang, theirs a light tick. */
+  clang() { this.burst('bandpass', 1900, 3.5, 0.12); this.burst('lowpass', 240, 4, 0.18); }
+  tick() { this.burst('bandpass', 2600, 1.4, 0.06); }
+  explode(k = 1) { this.burst('lowpass', 420, 5 * k, 1.1); this.burst('lowpass', 120, 6 * k, 1.8, 0.05); }
+  /** Two-tone warning. */
+  alert() { const c = this.ctx; if (!c) return; for (let i = 0; i < 4; i++) { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + i * 0.16; o.type = 'square'; o.frequency.value = i % 2 ? 620 : 880; g.gain.setValueAtTime(0.09, t); g.gain.setValueAtTime(0.0001, t + 0.12); o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.13); } }
+  pop(k = 1) {
+    this.burst('highpass', 900, 1.6 * k, 0.16); if (k < 1) return; const c = this.ctx; if (!c) return; const o = c.createOscillator(), g = c.createGain(), t = c.currentTime; o.type = 'triangle'; o.frequency.setValueAtTime(660, t); o.frequency.setValueAtTime(990, t + 0.07); g.gain.setValueAtTime(0.35, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.35); o.connect(g).connect(this.master); o.start(); o.stop(t + 0.4);
   }
   /** Sonic boom: the classic double thump. */
   boom() { this.burst('lowpass', 140, 7, 0.9); this.burst('lowpass', 110, 6, 1.4, 0.13); }

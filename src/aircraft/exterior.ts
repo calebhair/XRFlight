@@ -130,7 +130,7 @@ export function buildExterior(id: PlaneId, { paint, shell, metal }: Mats): Exter
   tyre(-mx, mz, 0.19); tyre(mx, mz, 0.19); tyre(0, nz, 0.16);
   if (look.spats) { for (const s of [-1, 1]) leg(0.028, [s * 0.35, -0.42, 0.25], [s * 0.8, -0.62, 0.28], [s * 1.06, -0.9, 0.32]); leg(0.028, [0, -0.4, -1.6], [0, -0.65, -1.45], [0, -0.9, -1.3]); }
   else { for (const s of [-1, 1]) leg(0.036, [s * (mx - 0.1), -0.2, mz], [s * (mx - 0.1), -0.6, mz], [s * (mx - 0.06), -0.9, mz]); leg(0.03, [0.06, -0.3, nz], [0.06, -0.6, nz], [0.05, -0.93, nz]); }
-  const gg = mergeGeometries(gear); gg.translate(0, -FOLD, 0); legs.position.y = FOLD; add(gg, shell, legs); group.add(legs);
+  const gg = mergeGeometries(gear); gg.translate(0, -FOLD, 0); legs.position.y = FOLD; legs.name = 'gear'; add(gg, shell, legs); group.add(legs);
 
   // ---- engine
   const spinner = new Group(), blades = new Group(); let discMat: MeshBasicMaterial | null = null; const flames: Mesh[] = [];
@@ -141,7 +141,7 @@ export function buildExterior(id: PlaneId, { paint, shell, metal }: Mats): Exter
       const c = new CylinderGeometry(0.075, 0.075, 0.03, 20); c.scale(1.35, 1, 1); if (id === 'trainer') { bits.push(shade(at(c, s * 0.235, 0.05, -2.115, Math.PI / 2), 0x050505)); bits.push(shade(at(new CylinderGeometry(0.028, 0.028, 0.3, 10), s * 0.16, -0.5, -1.35, 1.2), 0x4a4038)); }
       else { c.scale(0.8, 0.9, 1); bits.push(shade(at(c, s * w * 0.55, -0.18, front - 0.004, Math.PI / 2), 0x050505)); for (let i = 0; i < 6; i++) bits.push(shade(at(new CylinderGeometry(0.024, 0.024, 0.16, 8), s * 0.445, 0.13, -2.15 + i * 0.15, 1.15, s * 0.45), 0x5a4a3c)); }
     }
-    spinner.position.set(0, 0.03, z); group.add(spinner); spinner.add(blades);
+    spinner.position.set(0, 0.03, z); group.add(spinner); spinner.add(blades); blades.name = 'blades';
     const spin = new SphereGeometry(spinnerR, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2); spin.scale(1, 1.7, 1); add(shade(at(spin, 0, 0, 0.08, -Math.PI / 2), sc), metal, spinner);
     for (let i = 0; i < n; i++) { const b = new SphereGeometry(1, 10, 14); b.scale(0.068, 0.45 * k, 0.014); const g = at(b, 0, 0.47 * k, 0, 0, 0.45); g.rotateZ((i * Math.PI * 2) / n); add(shade(g, 0x1a1a1a), shell, blades).castShadow = false; }
     // Blur disc: denser at the hub, feathered out at the tips.

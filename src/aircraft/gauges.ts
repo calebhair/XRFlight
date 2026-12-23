@@ -1,6 +1,7 @@
-import { BoxGeometry, CanvasTexture, CircleGeometry, Color, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, ShaderMaterial, SRGBColorSpace, TorusGeometry, Vector2, type IUniform } from 'three';
+import { BoxGeometry, CanvasTexture, CircleGeometry, Color, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, ShaderMaterial, SRGBColorSpace, TorusGeometry, Vector2, Vector3, type IUniform } from 'three';
 import type { Aircraft } from '../sim/aircraft.ts';
 import type { PilotInput } from '../sim/controls.ts';
+import { isFlying, isFoe, type Traffic } from '../sim/traffic.ts';
 import { PLANES, type PlaneSpec } from '../sim/planes.ts';
 import { OUT } from '../world/atmosphere.ts';
 import { MAP_SIZE } from '../world/layout.ts';
@@ -143,10 +144,10 @@ export class Gauges {
     };
     scr(-0.302, new MeshBasicMaterial({ map: this.tex, color: new Color(1.5, 1.5, 1.5) }));
     this.map = new ShaderMaterial({
-      uniforms: { uSurf: surf, uMat: mat, uPose: { value: new Vector2() }, uHdg: { value: 0 }, uAlt: { value: 0 } },
+      uniforms: { uSurf: surf, uMat: mat, uPose: { value: new Vector2() }, uHdg: { value: 0 }, uAlt: { value: 0 }, uBlip: { value: Array.from({ length: 7 }, () => new Vector3()) } },
       vertexShader: 'varying vec2 vU; void main(){ vU = (uv - vec2(.5, .36)) * vec2(1., 1.367); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
       fragmentShader: /* glsl */ `
-        uniform sampler2D uSurf, uMat; uniform vec2 uPose; uniform float uHdg, uAlt; varying vec2 vU;
+        uniform sampler2D uSurf, uMat; uniform vec2 uPose; uniform float uHdg, uAlt; uniform vec3 uBlip[7]; varying vec2 vU;
         void main(){
           float c = cos(uHdg), s = sin(uHdg), aa = fwidth(vU.x);
           vec2 w = uPose + vec2(vU.x * c + vU.y * s, vU.x * s - vU.y * c) * 14000.;
@@ -156,6 +157,9 @@ export class Gauges {
           vec3 col = S.a < .502 ? vec3(.01, .05, .16) : mix(mix(vec3(.05, .13, .04), vec3(.13, .15, .05), M.a), mix(vec3(.02, .08, .03), vec3(.25, .2, .14), smoothstep(.2, .7, steep)), smoothstep(.12, .5, steep + M.b * .4)) * sh;
           vec2 r = abs(w); if (r.x < 90. && r.y < 900.) col = vec3(1.);
           float d = length(vU); col = mix(col, vec3(.0, .8, .9), .55 * smoothstep(.0035 + aa, .0035, abs(d - .3)));
+          for (int i = 0; i < 7; i++) { // other aircraft: 1 peaceful, 2 angry, 3 hostile
+            vec3 b = uBlip[i]; if (b.z < .5) continue; vec2 q = vU - b.xy; float e = length(q);
+            col = mix(col, vec3(0.), smoothstep(.026 + aa, .026, e)); col = mix(col, b.z < 1.5 ? vec3(.75, .95, 1.) : b.z < 2.5 ? vec3(1., .5, 0.) : vec3(1., .04, .03), smoothstep(.019 + aa, .019, e)); }
           vec2 t = vU; float ac = max(abs(t.x) * 2.4 + t.y - .055, -t.y - .035 + abs(t.x) * -.5); if (ac < 0.) col = vec3(1., .85, .1);
           gl_FragColor = vec4(col * 2.2, 1.);
           ${OUT}
@@ -168,7 +172,7 @@ export class Gauges {
   /** Repaints the dials for this aircraft's speed range and engine. */
   setPlane(spec: PlaneSpec) { this.spec = spec; drawFaces(this.faceCv, spec); this.face.needsUpdate = true; }
 
-  update(ac: Aircraft, p: PilotInput, assist: boolean, parked: boolean, dt: number, now: number, score: number) {
+  update(ac: Aircraft, p: PilotInput, assist: boolean, parked: boolean, dt: number, now: number, score: number, traffic: Traffic) {
     const a = ac.attitude(), kt = ac.ias * KT, ft = Math.max(0, ac.pos.y) * FT, n = this.n, z = (k: string, d: number) => { n[k].rotation.z = -rad(d); };
     const f = Math.min(1, dt * 2.5); this.smooth.vsi += (ac.vel.y * FT * 60 - this.smooth.vsi) * f; this.smooth.turn += (-ac.omega.y * Math.cos(a.bank) + ac.omega.x * Math.sin(a.bank) - this.smooth.turn) * f;
     z('asi', asiDeg(kt, this.spec.asi)); z('altL', ((ft % 1000) / 1000) * 360); z('altS', (ft / 10000) * 360); z('rpm', rpmDeg(ac.rpm)); z('vsi', vsiDeg(this.smooth.vsi)); z('g', gDeg(ac.gLoad));
@@ -176,14 +180,20 @@ export class Gauges {
     n.ball.position.x = -1.5 * 0.108 + Math.max(-0.014, Math.min(0.014, -ac.slip * 0.09));
     this.ai.uniforms.uA.value.set(-a.pitch, a.bank);
     this.map.uniforms.uPose.value.set(ac.pos.x, ac.pos.z); this.map.uniforms.uHdg.value = a.heading;
-    const st = ac.stall > 0.3; (this.warn.material as MeshStandardMaterial).emissiveIntensity = st && now % 0.3 < 0.18 ? 6 : 0;
+    const ch = Math.cos(a.heading), sh = Math.sin(a.heading);
+    traffic.bots.forEach((b, i) => {
+      // World to map, inverting the shader's transform. Anything off the edge is pinned to the range ring.
+      const x = (b.p.x - ac.pos.x) / 14000, y = (b.p.z - ac.pos.z) / 14000, u = this.map.uniforms.uBlip.value[i] as Vector3; u.set(x * ch + y * sh, x * sh - y * ch, isFlying(b) ? (b.state === 'hostile' ? 3 : isFoe(b) ? 2 : 1) : 0);
+      const l = Math.hypot(u.x, u.y); if (l > 0.3) { u.x *= 0.3 / l; u.y *= 0.3 / l; }
+    });
+    const st = ac.stall > 0.3, hull = Math.ceil(traffic.hull); (this.warn.material as MeshStandardMaterial).emissiveIntensity = st && now % 0.3 < 0.18 ? 6 : 0;
     if (now < this.next) return; this.next = now + 0.16;
     const g = this.cv.getContext('2d')!; g.save(); g.scale(384 / 150, 384 / 205); g.fillStyle = '#04080c'; g.fillRect(0, 0, 150, 205);
     const row = (y: number, k: string, v: string, c = '#eafcff', s = 27) => { g.textAlign = 'left'; g.font = '600 11px Arial'; g.fillStyle = '#6fc3d6'; g.fillText(k, 7, y); g.textAlign = 'right'; g.font = `700 ${s}px Arial`; g.fillStyle = c; g.fillText(v, 143, y + 1); };
     row(29, 'KTS', `${Math.round(kt)}`, st ? '#ff5a48' : undefined); row(58, 'FT', `${Math.round(ft / 10) * 10}`); row(87, 'HDG', `${Math.round((a.heading * 180) / Math.PI) % 360}`.padStart(3, '0'));
     g.fillStyle = '#17303a'; g.fillRect(7, 96, 136, 1);
-    row(112, 'POWER', `${Math.round(p.throttle * 100)}%`, '#9df5a4', 14); row(127, 'FLAPS', ['UP', 'HALF', 'FULL'][p.flapNotch], p.flapNotch ? '#ffd35c' : undefined, 14); row(142, 'TRIM', assist ? 'AUTO' : `${p.trim > 0 ? '+' : ''}${Math.round(p.trim * 100)}`, undefined, 14); row(157, 'HITS', `${score}`, '#ffd35c', 14);
-    const msg = st ? ['STALL', '#c81e12'] : parked ? ['PARK BRAKE', '#a36a00'] : ac.mach > 1 ? [`MACH ${ac.mach.toFixed(2)}`, '#6b3fc4'] : ac.boost > 0.05 ? ['BOOST', '#d2500f'] : ac.gear < 1 && ac.gear > 0 ? ['GEAR', '#a36a00'] : assist ? ['ASSIST ON', '#0b4a56'] : ['DIRECT', '#33383c'];
+    row(112, 'POWER', `${Math.round(p.throttle * 100)}%`, '#9df5a4', 14); row(127, 'FLAPS', ['UP', 'HALF', 'FULL'][p.flapNotch], p.flapNotch ? '#ffd35c' : undefined, 14); assist ? row(142, 'HULL', `${hull}%`, hull < 40 ? '#ff5a48' : hull < 100 ? '#ffd35c' : undefined, 14) : row(142, 'TRIM', `${p.trim > 0 ? '+' : ''}${Math.round(p.trim * 100)}`, undefined, 14); row(157, 'SCORE', `${score}`, '#ffd35c', 14);
+    const msg = st ? ['STALL', '#c81e12'] : parked ? ['PARK BRAKE', '#a36a00'] : hull < 100 ? [`HULL ${hull}%`, '#c81e12'] : traffic.threat ? ['BANDITS', '#c81e12'] : ac.mach > 1 ? [`MACH ${ac.mach.toFixed(2)}`, '#6b3fc4'] : ac.boost > 0.05 ? ['BOOST', '#d2500f'] : ac.gear < 1 && ac.gear > 0 ? ['GEAR', '#a36a00'] : assist ? ['ASSIST ON', '#0b4a56'] : ['DIRECT', '#33383c'];
     g.fillStyle = msg[1]; g.fillRect(7, 168, 136, 28); g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = '700 17px Arial'; g.fillText(msg[0], 75, 188); g.restore();
     this.tex.needsUpdate = true;
   }
