@@ -2,7 +2,7 @@ import { BufferGeometry, CanvasTexture, Float32BufferAttribute, Group, Line, Lin
 import type { XRControls } from './xrControls.ts';
 
 export interface MenuItem { label: string; value?: () => string; run: () => void }
-const W = 1.0, ROW = 0.105, PX = 768;
+const W = 1.0, ROW = 0.095, PX = 768;
 
 /** In-headset pause menu, cockpit-locked about 1.3 m ahead and operated by pointing and pulling the trigger. */
 export class XRMenu {

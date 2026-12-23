@@ -2,16 +2,18 @@
 import { readFileSync } from 'node:fs';
 import { RUNWAY } from '../src/world/layout.ts';
 import { TerrainData } from '../src/world/terrainData.ts';
+import { Gunnery } from '../src/sim/gunnery.ts';
+import { PLANES, type PlaneId } from '../src/sim/planes.ts';
 import { Aircraft, type Ground } from '../src/sim/aircraft.ts';
-import { ControlSystem, newPilotInput, trimForSpeed } from '../src/sim/controls.ts';
+import { ControlSystem, newPilotInput, resolveTrigger, STEERING, trimForSpeed } from '../src/sim/controls.ts';
 
 const flat: Ground = { height: () => 0, normal: (_x, _z, o) => o.set(0, 1, 0), isWater: () => false };
 const KT = 1.94384, D = 180 / Math.PI;
 let fail = 0;
 const check = (name: string, ok: boolean, info: string) => { if (!ok) fail++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${info}`); };
-function rig(assist: boolean) {
+function rig(assist: boolean, plane: PlaneId = 'trainer') {
   const ac = new Aircraft(flat), cs = new ControlSystem(), p = newPilotInput();
-  cs.assist = assist; ac.turbulence = 0;
+  ac.spec = PLANES[plane]; cs.assist = assist; ac.turbulence = 0;
   const run = (sec: number, fn?: (t: number) => void) => { for (let t = 0; t < sec && !ac.crashed; t += 1 / 72) { fn?.(t); cs.update(1 / 72, ac, p); ac.update(1 / 72); } };
   return { ac, cs, p, run };
 }
@@ -33,15 +35,46 @@ for (const assist of [true, false]) {
 for (const flaps of [0, 2]) { const r = rig(false); r.ac.reset(0, 1500, 0, 0, 45); r.p.throttle = 0; r.p.flapNotch = flaps; let vs = 0;
   r.run(40, (t) => { if (t > 6) r.p.pitch = Math.min(1, r.p.pitch + 0.0006 + Math.max(0, r.ac.vel.y < -3 ? 0.001 : 0)); if (!vs && r.ac.stall > 0.35) vs = r.ac.ias * KT; });
   check(`power-off stall flaps=${flaps}`, vs > 38 && vs < 68, `${vs.toFixed(0)}kt; ${st(r.ac)}`); }
-for (const v of [45, 60, 75]) { const r = rig(false); r.ac.reset(0, 1500, 0, 0, v); r.p.throttle = 0.5; r.p.trim = trimForSpeed(v); let mx = 0; r.run(60, (t) => { if (t > 5) mx = Math.max(mx, Math.abs(r.ac.alpha * D)); });
+for (const v of [45, 60, 75]) { const r = rig(false); r.ac.reset(0, 1500, 0, 0, v); r.p.throttle = 0.5; r.p.trim = trimForSpeed(v, r.ac.spec); let mx = 0; r.run(60, (t) => { if (t > 5) mx = Math.max(mx, Math.abs(r.ac.alpha * D)); });
   check(`direct law, trimmed, hands-off from ${v}m/s stays bounded`, mx < 12 && !r.ac.crashed, `max aoa ${mx.toFixed(1)}; ${st(r.ac)}`); }
 { const r = rig(false); r.ac.reset(0, 1500, 0, 0, 70); r.p.throttle = 0.7; r.run(3); r.p.roll = 1; let pk = 0; r.run(1.5, () => { pk = Math.max(pk, -r.ac.omega.z * D); });
   check('full aileron roll rate', pk > 70 && pk < 220, `${pk.toFixed(0)} deg/s`); }
 { const r = rig(true); r.ac.reset(0, 60, 0, 0, 38); r.p.flapNotch = 2; let vs = 0;
   r.run(70, () => { const ac = r.ac, hgt = ac.pos.y - 1; const want = hgt > 6 ? -3 : -0.6 - hgt * 0.25; if (!ac.onGround) { r.p.pitch = Math.max(-0.5, Math.min(0.6, (want - ac.vel.y) * 0.12)); r.p.throttle = hgt > 6 ? Math.max(0, Math.min(1, 0.25 + (36 - ac.ias) * 0.08)) : 0; } else { vs ||= ac.touchdown || 0.01; r.p.pitch = 0; r.p.throttle = 0; r.p.brake = 0.7; } });
   check('approach, land and stop', !r.ac.crashed && r.ac.onGround && r.ac.groundSpeed < 1, `touchdown ${vs.toFixed(2)}m/s; ${st(r.ac)}`); }
+// ---- the faster aircraft
+for (const id of ['racer', 'jet'] as const) {
+  const S = PLANES[id], stall = id === 'jet' ? 52 : 34;
+  { const r = rig(true, id); r.ac.reset(0, 1.07, 0, 0, 0); r.p.brake = 1; r.run(5); check(`${id}: sits still on the brakes`, r.ac.groundSpeed < 0.2 && Math.abs(r.ac.pos.y - 1.07) < 0.15, st(r.ac)); }
+  for (const boost of [0, 1]) { const r = rig(true, id); r.ac.reset(0, 1000, 0, 0, S.cruise); r.cs.reset(trimForSpeed(S.cruise, S) * 0.5, true); r.p.throttle = 1; r.p.boost = boost; r.run(120); const v = r.ac.ias * KT, want = id === 'jet' ? [430, 655] : [260, 300];
+    check(`${id}: level top speed boost=${boost}`, v > want[boost] && v < want[boost] + 140 && Math.abs(r.ac.pos.y - 1000) < 250 && r.ac.gear === 0, st(r.ac)); }
+  for (const v of [S.slow * 1.1, S.cruise, S.cruise * 1.45]) { const r = rig(true, id); r.ac.reset(0, 2000, 0, 0, v); r.p.throttle = 0.8; r.run(4); let hi = 0, lo = 9, rate = 0, b = 0;
+    const obs = () => { hi = Math.max(hi, r.ac.gLoad); lo = Math.min(lo, r.ac.gLoad); b = Math.max(b, Math.abs(r.ac.beta * D)); };
+    r.p.pitch = 1; r.run(3, obs); r.p.pitch = -1; r.run(2, obs); r.p.pitch = 0; r.run(4, obs); r.p.roll = 1; r.run(1.5, () => { obs(); rate = Math.max(rate, -r.ac.omega.z * D); }); r.p.roll = 0; r.run(5);
+    let wob = 0; r.run(4, () => { wob = Math.max(wob, Math.abs(r.ac.omega.x), Math.abs(r.ac.omega.z), Math.abs(r.ac.omega.y)); });
+    check(`${id}: hard manoeuvres from ${(v * KT).toFixed(0)}kt`, hi < 8.5 && lo > -5 && rate > 60 && b < 12 && wob < 0.45 && !r.ac.crashed, `g ${lo.toFixed(1)}..${hi.toFixed(1)} roll ${rate.toFixed(0)}deg/s beta ${b.toFixed(1)} settled rate ${wob.toFixed(2)}; ${st(r.ac)}`); }
+  { const r = rig(true, id); r.ac.reset(0, 1500, 0, 0, S.cruise); r.p.throttle = 0; r.p.pitch = 1; let a = 0; r.run(40, () => { a = Math.max(a, r.ac.alpha * D); }); check(`${id}: assist prevents a stall`, a < 19 && r.ac.stall < 0.5, `max aoa ${a.toFixed(1)}; ${st(r.ac)}`); }
+  { const r = rig(false, id); r.ac.reset(0, 2500, 0, 0, S.cruise); r.p.throttle = 0.6; r.p.trim = trimForSpeed(S.cruise, S); let m = 0; r.run(30, () => { m = Math.max(m, Math.abs(r.ac.gLoad)); }); check(`${id}: direct law, trimmed, hands-off`, m < 3 && !r.ac.crashed, `max g ${m.toFixed(1)}; ${st(r.ac)}`); }
+  { const r = rig(true, id); r.ac.reset(0, 1000, 0, 0, S.cruise); r.p.throttle = 0; const go = (b: number) => { r.ac.reset(0, 1000, 0, 0, S.cruise); r.cs.reset(); r.p.brake = b; r.run(10); return r.ac.ias * KT; }; const a = go(0), b = go(1); check(`${id}: airbrake slows it`, b < a - 15, `${a.toFixed(0)}kt without, ${b.toFixed(0)}kt with`); }
+  { const r = rig(true, id); r.ac.reset(0, 60, 0, 0, stall * 1.35); r.p.flapNotch = 2; let vs = 0, z = 0; const vt = stall * 1.3;
+    r.run(120, () => { const ac = r.ac, hgt = ac.pos.y - 1, want = hgt > 9 ? -3.5 : -0.6 - hgt * 0.3; if (!ac.onGround) { r.p.pitch = Math.max(-0.5, Math.min(0.6, (want - ac.vel.y) * 0.12)); r.p.throttle = hgt > 5 ? Math.max(0, Math.min(1, 0.3 + (vt - ac.ias) * 0.08)) : 0; z = z || ac.pos.z; } else { if (!vs) { vs = ac.touchdown || 0.01; z = ac.pos.z; } r.p.pitch = 0; r.p.throttle = 0; r.p.brake = 0.8; } });
+    check(`${id}: approach, land and stop`, !r.ac.crashed && r.ac.onGround && r.ac.groundSpeed < 1 && z - r.ac.pos.z < 1300, `touchdown ${vs.toFixed(2)}m/s, roll ${(z - r.ac.pos.z).toFixed(0)}m; ${st(r.ac)}`); }
+}
+{ const p = newPilotInput(); p.trigger = 1; p.throttle = 1; resolveTrigger(p, PLANES.trainer); const a = p.brake === 1 && !p.boost; p.brake = 0; resolveTrigger(p, PLANES.jet); const b = !p.brake && p.boost === 1; p.throttle = 0; resolveTrigger(p, PLANES.jet); check('trigger boosts or brakes', a && b && p.brake === 1 && !p.boost, ''); }
+{ const r = rig(true, 'jet'); r.ac.reset(0, 1000, 0, 0, 200); r.cs.reset(0, true); r.p.throttle = 1; r.run(60); const dry = r.ac.mach; r.p.boost = 1; r.run(60); check('jet: supersonic only with boost', dry < 0.95 && r.ac.mach > 1.02 && r.ac.mach < 1.2, `mach ${dry.toFixed(2)} dry, ${r.ac.mach.toFixed(2)} boosted; ${st(r.ac)}`); }
+for (const id of ['trainer', 'racer', 'jet'] as const) { const rate = (k: keyof typeof STEERING, stick: number) => { const r = rig(true, id); r.cs.steering = STEERING[k]; r.ac.reset(0, 1500, 0, 0, PLANES[id].cruise); r.p.throttle = 0.7; r.run(2); r.p.roll = stick; r.run(0.8); return -r.ac.omega.z * D; };
+  const v = [rate('sharp', 0.4), rate('normal', 0.4), rate('gentle', 0.4)], f = rate('gentle', 1); check(`${id}: steering settings`, v[1] < v[0] * 0.65 && v[2] < v[1] * 0.75 && v[2] > 3 && f > 30, `40% stick rolls at ${v.map((x) => x.toFixed(0)).join('/')} deg/s sharp/normal/gentle; gentle full stick ${f.toFixed(0)}`); }
+for (const k of ['normal', 'gentle'] as const) for (const id of ['trainer', 'racer', 'jet'] as const) { const r = rig(true, id); r.cs.steering = STEERING[k]; r.ac.reset(0, 1.07, 0, 0, 0); r.p.throttle = 1; r.p.flapNotch = 1; let off = 0; r.run(30, (t) => { r.p.pitch = r.ac.ias * KT > PLANES[id].rotate ? (r.ac.attitude().pitch * D < 8 ? 0.8 : 0) : 0; if (!off && r.ac.pos.y > 2.5) off = -r.ac.pos.z; });
+  check(`${id}: ${k} steering can still take off`, off > 0 && off < 1300 && r.ac.pos.y > 30 && !r.ac.crashed, `airborne after ${off.toFixed(0)}m`); }
+for (const id of ['trainer', 'racer', 'jet'] as const) { const ac = new Aircraft(flat); ac.spec = PLANES[id]; ac.reset(500, 800, -300, 40, PLANES[id].cruise, 4); const g = new Gunnery(flat, () => 0.5); g.reset(ac);
+  // One balloon on the sight, the rest out of the way: it should pop, and only it.
+  g.balloons.forEach((b, i) => { b.p.set(9000, 5000 + i * 100, 9000); }); g.aimPoint(ac, g.balloons[0].p); g.balloons.slice(1).forEach((b) => { b.wait = 99; }); let shots = 0, at = 0; for (let t = 0; t < 1 && !g.score; t += 1 / 72) { g.update(1 / 72, ac, t < 0.05); shots += g.events.filter((e) => e.kind === 'shot').length; at = t; }
+  const hit = g.score === 1; const b = g.balloons[1]; b.wait = 0; b.p.copy(ac.pos); g.update(1 / 72, ac, false); check(`${id}: guns hit what the sight marks`, hit && shots > 0 && shots <= 2 && g.score === 2, `popped after ${at.toFixed(2)}s with ${shots} rounds, then by flying through`);
+  g.balloons.forEach((x) => { x.wait = 99; }); let n = 0, dust = 0; ac.reset(0, 300, 0, 0, 60, -30); for (let t = 0; t < 2; t += 1 / 72) { g.update(1 / 72, ac, t < 1); for (const e of g.events) { if (e.kind === 'shot') n++; if (e.kind === 'dust') dust++; } } check(`${id}: rate of fire and ground hits`, n >= 17 && n <= 20 && dust === n, `${n} rounds in 1s, ${dust} hit the ground`); }
+{ const ac = new Aircraft(flat); ac.reset(0, 40, 0, 90, 60); const g = new Gunnery(flat); g.reset(ac); const ok = g.balloons.every((b) => b.p.y >= 60 && b.p.x > 0 && b.p.distanceTo(ac.pos) > 600); check('balloons appear ahead and clear of the ground', ok, ''); }
 { const url = URL.createObjectURL(new Blob([readFileSync(new URL('../public/terrain.bin', import.meta.url))])), data = await TerrainData.load(url);
-  const ac = new Aircraft(data), cs = new ControlSystem(), p = newPilotInput(); ac.wind.set(1.6, 0, 2.6); ac.reset(0, RUNWAY.elev + 1.075, RUNWAY.halfLen - 45, 0, 0); p.throttle = 1; p.flapNotch = 1; let off = 0, x = 0;
-  for (let t = 0; t < 60 && !ac.crashed; t += 1 / 72) { p.pitch = ac.ias * KT > 60 && ac.attitude().pitch * D < 7 ? 0.45 : 0; if (!off && ac.pos.y > RUNWAY.elev + 3) { off = t; x = ac.pos.x; } cs.update(1 / 72, ac, p); ac.update(1 / 72); }
-  check('take-off from the real runway in wind', off > 0 && Math.abs(x) < RUNWAY.halfWidth && !ac.crashed && ac.pos.y > 150, `lift-off ${off.toFixed(1)}s, ${x.toFixed(1)}m off centreline; ${st(ac)}`); }
+  for (const id of ['trainer', 'racer', 'jet'] as const) { const S = PLANES[id];
+  const ac = new Aircraft(data), cs = new ControlSystem(), p = newPilotInput(); ac.spec = S; ac.wind.set(1.6, 0, 2.6); ac.reset(0, RUNWAY.elev + 1.075, RUNWAY.halfLen - 45, 0, 0); p.throttle = 1; p.flapNotch = 1; let off = 0, x = 0, z = 0;
+  for (let t = 0; t < (id === 'trainer' ? 60 : 30) && !ac.crashed; t += 1 / 72) { p.pitch = ac.ias * KT > S.rotate && ac.attitude().pitch * D < 7 ? 0.45 : 0; if (!off && ac.pos.y > RUNWAY.elev + 3) { off = t; x = ac.pos.x; z = ac.pos.z; } cs.update(1 / 72, ac, p); ac.update(1 / 72); }
+  check(`${id}: take-off from the real runway in wind`, off > 0 && Math.abs(x) < RUNWAY.halfWidth && z > -RUNWAY.halfLen && !ac.crashed && ac.pos.y > 150, `lift-off ${off.toFixed(1)}s, ${x.toFixed(1)}m off centreline, ${(RUNWAY.halfLen + z).toFixed(0)}m of runway left; ${st(ac)}`); } }
 console.log(fail ? `${fail} failed` : 'all passed'); process.exit(fail ? 1 : 0);

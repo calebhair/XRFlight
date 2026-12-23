@@ -1,6 +1,7 @@
 import { BoxGeometry, CanvasTexture, CircleGeometry, Color, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, ShaderMaterial, SRGBColorSpace, TorusGeometry, Vector2, type IUniform } from 'three';
 import type { Aircraft } from '../sim/aircraft.ts';
 import type { PilotInput } from '../sim/controls.ts';
+import { PLANES, type PlaneSpec } from '../sim/planes.ts';
 import { OUT } from '../world/atmosphere.ts';
 import { MAP_SIZE } from '../world/layout.ts';
 
@@ -9,7 +10,7 @@ type G = CanvasRenderingContext2D;
 const rad = (d: number) => (d * Math.PI) / 180;
 const polar = (r: number, deg: number): [number, number] => [Math.sin(rad(deg)) * r, -Math.cos(rad(deg)) * r];
 
-const asiDeg = (kt: number) => Math.max(0, Math.min(330, (kt - 20) * 1.65));
+const asiDeg = (kt: number, a: PlaneSpec['asi']) => Math.max(0, Math.min(330, ((kt - a.min) * 330) / (a.max - a.min)));
 const rpmDeg = (rpm: number) => -125 + (rpm / 3000) * 250;
 const vsiDeg = (fpm: number) => -90 + Math.max(-165, Math.min(165, fpm * 0.0825));
 const gDeg = (g: number) => -90 + (Math.max(-3, Math.min(7, g)) - 1) * 27;
@@ -19,22 +20,27 @@ function label(g: G, t: string, deg: number, r: number, size = 46) { g.font = `6
 function arc(g: G, a: number, b: number, r: number, w: number, c: string) { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.arc(0, 0, r, rad(a - 90), rad(b - 90)); g.stroke(); }
 
 /** All static dial faces on one atlas, so the panel costs no per-frame texture uploads. */
-function faces() {
-  const cv = document.createElement('canvas'); cv.width = C * 4; cv.height = C * 2;
-  const g = cv.getContext('2d')!; g.textAlign = 'center'; g.textBaseline = 'middle';
+function drawFaces(cv: HTMLCanvasElement, spec: PlaneSpec) {
+  const A = spec.asi, asi = (kt: number) => asiDeg(kt, A), jet = spec.engine.kind === 'jet';
+  const g = cv.getContext('2d')!; g.setTransform(1, 0, 0, 1, 0, 0); g.textAlign = 'center'; g.textBaseline = 'middle';
   const draw: ((g: G) => void)[] = [
     (g) => { // airspeed
-      arc(g, asiDeg(47), asiDeg(90), 204, 11, '#f4f4ee'); arc(g, asiDeg(54), asiDeg(155), 222, 15, '#3fae4a'); arc(g, asiDeg(155), asiDeg(190), 222, 15, '#e3b81f');
-      for (let k = 30; k <= 220; k += 10) tick(g, asiDeg(k), 236, k % 20 ? 212 : 196, k % 20 ? 4 : 7);
-      for (let k = 40; k <= 200; k += 20) label(g, `${k}`, asiDeg(k), 158, 45);
-      tick(g, asiDeg(190), 240, 188, 11, '#e0322a'); g.font = '600 30px Arial'; g.fillText('AIRSPEED', 0, -56); g.fillText('KNOTS', 0, 70);
+      arc(g, asi(A.white[0]), asi(A.white[1]), 204, 11, '#f4f4ee'); arc(g, asi(A.green[0]), asi(A.green[1]), 222, 15, '#3fae4a'); arc(g, asi(A.green[1]), asi(A.red), 222, 15, '#e3b81f');
+      for (let k = Math.ceil((A.min + 1) / A.tick) * A.tick; k <= A.max; k += A.tick) tick(g, asi(k), 236, k % A.label ? 212 : 196, k % A.label ? 4 : 7);
+      for (let k = Math.ceil((A.min + 1) / A.label) * A.label; k < A.max; k += A.label) label(g, `${k}`, asi(k), 158, A.max > 220 ? 42 : 45);
+      tick(g, asi(A.red), 240, 188, 11, '#e0322a'); g.font = '600 30px Arial'; g.fillText('AIRSPEED', 0, -56); g.fillText('KNOTS', 0, 70);
     },
     () => {},
     (g) => { // altimeter
       for (let k = 0; k < 50; k++) tick(g, k * 7.2, 238, k % 5 ? 218 : 196, k % 5 ? 3 : 7);
       for (let k = 0; k < 10; k++) label(g, `${k}`, k * 36, 160, 62); g.font = '600 30px Arial'; g.fillText('ALT', 0, -70); g.fillText('FEET', 0, 74);
     },
-    (g) => { // rpm
+    (g) => { // engine speed: rpm, or percent for a turbine (100% = 2700 on the shared scale)
+      if (jet) {
+        arc(g, rpmDeg(27 * 55), rpmDeg(2700), 224, 15, '#3fae4a'); tick(g, rpmDeg(2700), 240, 188, 11, '#e0322a');
+        for (let k = 0; k <= 110; k += 5) tick(g, rpmDeg(k * 27), 236, k % 20 ? 212 : 196, k % 20 ? 4 : 7);
+        for (let k = 0; k <= 100; k += 20) label(g, `${k}`, rpmDeg(k * 27), 158, 44); g.font = '600 32px Arial'; g.fillText('ENGINE', 0, 92); g.fillText('%', 0, 128); return;
+      }
       arc(g, rpmDeg(1800), rpmDeg(2700), 224, 15, '#3fae4a'); tick(g, rpmDeg(2700), 240, 188, 11, '#e0322a');
       for (let k = 0; k <= 30; k++) tick(g, rpmDeg(k * 100), 236, k % 5 ? 216 : 196, k % 5 ? 4 : 7);
       for (let k = 0; k <= 30; k += 5) label(g, `${k}`, rpmDeg(k * 100), 158, 48); g.font = '600 32px Arial'; g.fillText('RPM', 0, 92); g.fillText('x100', 0, 128);
@@ -62,7 +68,6 @@ function faces() {
     g.save(); g.translate((i % 4) * C + C / 2, ((i / 4) | 0) * C + C / 2);
     g.fillStyle = '#0c0d0f'; g.fillRect(-C / 2, -C / 2, C, C); g.fillStyle = '#f4f4ee'; f(g); g.restore();
   });
-  const t = new CanvasTexture(cv); t.colorSpace = SRGBColorSpace; t.anisotropy = 8; return t;
 }
 
 function disc(cell: number, r = R) {
@@ -80,10 +85,12 @@ export class Gauges {
   private readonly tex: CanvasTexture;
   private readonly warn: Mesh;
   private next = 0;
+  private readonly faceCv = document.createElement('canvas'); private readonly face: CanvasTexture; private spec: PlaneSpec = PLANES.trainer;
   private readonly smooth = { vsi: 0, turn: 0 };
 
   constructor(surf: IUniform, mat: IUniform) {
-    const face = faces(), fm = new MeshStandardMaterial({ map: face, emissiveMap: face, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.35, envMapIntensity: 0.3 });
+    this.faceCv.width = C * 4; this.faceCv.height = C * 2; const face = (this.face = new CanvasTexture(this.faceCv)); face.colorSpace = SRGBColorSpace; face.anisotropy = 8;
+    const fm = new MeshStandardMaterial({ map: face, emissiveMap: face, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.35, envMapIntensity: 0.3 });
     const white = new MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.7, roughness: 0.6 }), orange = new MeshStandardMaterial({ color: 0xff6a1a, emissive: 0xff5a10, emissiveIntensity: 0.9 });
     const dark = new MeshStandardMaterial({ color: 0x101113, roughness: 0.45, metalness: 0.3 });
     const at = (i: number) => new Vector2(((i % 4) - 1.5) * 0.108, i < 4 ? 0.056 : -0.056);
@@ -158,10 +165,13 @@ export class Gauges {
     this.warn = new Mesh(new BoxGeometry(0.075, 0.016, 0.004), new MeshStandardMaterial({ color: 0x300505, emissive: 0xff1505, emissiveIntensity: 0 })); this.warn.position.set(0, 0.121, 0.002); this.group.add(this.warn);
   }
 
-  update(ac: Aircraft, p: PilotInput, assist: boolean, parked: boolean, dt: number, now: number) {
+  /** Repaints the dials for this aircraft's speed range and engine. */
+  setPlane(spec: PlaneSpec) { this.spec = spec; drawFaces(this.faceCv, spec); this.face.needsUpdate = true; }
+
+  update(ac: Aircraft, p: PilotInput, assist: boolean, parked: boolean, dt: number, now: number, score: number) {
     const a = ac.attitude(), kt = ac.ias * KT, ft = Math.max(0, ac.pos.y) * FT, n = this.n, z = (k: string, d: number) => { n[k].rotation.z = -rad(d); };
     const f = Math.min(1, dt * 2.5); this.smooth.vsi += (ac.vel.y * FT * 60 - this.smooth.vsi) * f; this.smooth.turn += (-ac.omega.y * Math.cos(a.bank) + ac.omega.x * Math.sin(a.bank) - this.smooth.turn) * f;
-    z('asi', asiDeg(kt)); z('altL', ((ft % 1000) / 1000) * 360); z('altS', (ft / 10000) * 360); z('rpm', rpmDeg(ac.rpm)); z('vsi', vsiDeg(this.smooth.vsi)); z('g', gDeg(ac.gLoad));
+    z('asi', asiDeg(kt, this.spec.asi)); z('altL', ((ft % 1000) / 1000) * 360); z('altS', (ft / 10000) * 360); z('rpm', rpmDeg(ac.rpm)); z('vsi', vsiDeg(this.smooth.vsi)); z('g', gDeg(ac.gLoad));
     z('tc', Math.max(-45, Math.min(45, (this.smooth.turn / 0.0524) * 20))); n.card.rotation.z = a.heading;
     n.ball.position.x = -1.5 * 0.108 + Math.max(-0.014, Math.min(0.014, -ac.slip * 0.09));
     this.ai.uniforms.uA.value.set(-a.pitch, a.bank);
@@ -172,8 +182,8 @@ export class Gauges {
     const row = (y: number, k: string, v: string, c = '#eafcff', s = 27) => { g.textAlign = 'left'; g.font = '600 11px Arial'; g.fillStyle = '#6fc3d6'; g.fillText(k, 7, y); g.textAlign = 'right'; g.font = `700 ${s}px Arial`; g.fillStyle = c; g.fillText(v, 143, y + 1); };
     row(29, 'KTS', `${Math.round(kt)}`, st ? '#ff5a48' : undefined); row(58, 'FT', `${Math.round(ft / 10) * 10}`); row(87, 'HDG', `${Math.round((a.heading * 180) / Math.PI) % 360}`.padStart(3, '0'));
     g.fillStyle = '#17303a'; g.fillRect(7, 96, 136, 1);
-    row(114, 'POWER', `${Math.round(p.throttle * 100)}%`, '#9df5a4', 16); row(134, 'FLAPS', ['UP', 'HALF', 'FULL'][p.flapNotch], p.flapNotch ? '#ffd35c' : undefined, 16); row(154, 'TRIM', assist ? 'AUTO' : `${p.trim > 0 ? '+' : ''}${Math.round(p.trim * 100)}`, undefined, 16);
-    const msg = st ? ['STALL', '#c81e12'] : parked ? ['PARK BRAKE', '#a36a00'] : assist ? ['ASSIST ON', '#0b4a56'] : ['DIRECT', '#33383c'];
+    row(112, 'POWER', `${Math.round(p.throttle * 100)}%`, '#9df5a4', 14); row(127, 'FLAPS', ['UP', 'HALF', 'FULL'][p.flapNotch], p.flapNotch ? '#ffd35c' : undefined, 14); row(142, 'TRIM', assist ? 'AUTO' : `${p.trim > 0 ? '+' : ''}${Math.round(p.trim * 100)}`, undefined, 14); row(157, 'HITS', `${score}`, '#ffd35c', 14);
+    const msg = st ? ['STALL', '#c81e12'] : parked ? ['PARK BRAKE', '#a36a00'] : ac.mach > 1 ? [`MACH ${ac.mach.toFixed(2)}`, '#6b3fc4'] : ac.boost > 0.05 ? ['BOOST', '#d2500f'] : ac.gear < 1 && ac.gear > 0 ? ['GEAR', '#a36a00'] : assist ? ['ASSIST ON', '#0b4a56'] : ['DIRECT', '#33383c'];
     g.fillStyle = msg[1]; g.fillRect(7, 168, 136, 28); g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = '700 17px Arial'; g.fillText(msg[0], 75, 188); g.restore();
     this.tex.needsUpdate = true;
   }

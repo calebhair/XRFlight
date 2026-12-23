@@ -1,6 +1,6 @@
 import {
   BufferAttribute, CanvasTexture, DataTexture, FloatType, InstancedBufferAttribute, InstancedBufferGeometry, LinearFilter,
-  LinearMipmapLinearFilter, Mesh, NearestFilter, RedFormat, RepeatWrapping, RGBAFormat, ShaderMaterial, Texture, Vector3, Matrix3,
+  LinearMipmapLinearFilter, Mesh, NearestFilter, RedFormat, RepeatWrapping, RGBAFormat, ShaderMaterial, Texture, Vector3, Vector4, Matrix3,
 } from 'three';
 import { ATMO, OUT, U } from './atmosphere.ts';
 import { MAP_CELL, MAP_N as N, MAP_SIZE, MAT_N, RUNWAY } from './layout.ts';
@@ -90,7 +90,7 @@ export class Terrain {
 
     this.uniforms = {
       ...U, uH: { value: hTex }, uSurf: { value: this.surfTex }, uMat: { value: mTex }, uNoise: { value: noise }, uNum: { value: runwayNumbers() },
-      uAcPos: { value: new Vector3() }, uAcInv: { value: new Matrix3() }, uAcLow: { value: 0 },
+      uAcPos: { value: new Vector3() }, uAcInv: { value: new Matrix3() }, uAcLow: { value: 0 }, uAcWing: { value: new Vector4(3.8, 0.15, 0.68, 0) }, uAcBody: { value: new Vector4(0.95, 3.15, 3.8, 1.35) },
     };
     const mat = new ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG });
     this.mesh = new Mesh(geo, mat);
@@ -173,7 +173,7 @@ void main(){
 const FRAG = /* glsl */ `
 ${ATMO}
 uniform sampler2D uSurf, uMat, uNoise, uNum;
-uniform vec3 uAcPos; uniform mat3 uAcInv; uniform float uAcLow;
+uniform vec3 uAcPos; uniform mat3 uAcInv; uniform float uAcLow; uniform vec4 uAcWing, uAcBody;
 varying vec3 vP;
 #define PI 3.14159265
 float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -227,7 +227,7 @@ float aircraftShadow(vec3 p){
   if (abs(d.y) < .08) return 1.;
   float t = -(o.y + .2) / d.y; if (t < -.6) return 1.;
   vec2 q = (o + d * t).xz; float s = .05 + max(t, 0.) * .012;
-  float wing = max(abs(q.x) - 3.8, abs(q.y - .15 ) - .68 + abs(q.x) * .04), body = max(abs(q.x) - mix(.46, .1, smoothstep(.8, 4., q.y)), abs(q.y - .95) - 3.15), tail = max(abs(q.x) - 1.35, abs(q.y - 3.8) - .38);
+  float wing = max(abs(q.x) - uAcWing.x, abs(q.y - uAcWing.y - (abs(q.x) - uAcWing.x * .5) * uAcWing.w) - uAcWing.z + abs(q.x) * .04), body = max(abs(q.x) - mix(.46, .1, smoothstep(.8, 4., q.y)), abs(q.y - uAcBody.x) - uAcBody.y), tail = max(abs(q.x) - uAcBody.w, abs(q.y - uAcBody.z) - .38);
   return 1. - .92 * uAcLow * smoothstep(s, -s, min(wing, min(body, tail)));
 }
 

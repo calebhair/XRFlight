@@ -6,9 +6,13 @@ import { AircraftModel, EYE } from './aircraft/model.ts';
 import { FlightAudio } from './audio.ts';
 import { DesktopInput, type Actions } from './input/desktop.ts';
 import { Aircraft } from './sim/aircraft.ts';
-import { ControlSystem, newPilotInput, trimForSpeed } from './sim/controls.ts';
+import { ControlSystem, newPilotInput, resolveTrigger, STEERING, trimForSpeed, type SteeringId } from './sim/controls.ts';
+import { Gunnery } from './sim/gunnery.ts';
+import { PLANE_IDS, PLANES, type PlaneId } from './sim/planes.ts';
 import { applyTimeOfDay, TIMES, U } from './world/atmosphere.ts';
 import { Clouds } from './world/clouds.ts';
+import { GunneryView } from './world/gunneryView.ts';
+import { SpeedFx } from './world/speedFx.ts';
 import { RUNWAY } from './world/layout.ts';
 import { Structures, Trees } from './world/scenery.ts';
 import { makeSky } from './world/sky.ts';
@@ -20,9 +24,11 @@ import { XRMenu, type MenuItem } from './xr/menu.ts';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
 
-const settings = { time: 'morning', start: 'runway', assist: true, comfort: true, sound: true };
+const settings = { plane: 'trainer' as PlaneId, time: 'morning', start: 'runway', assist: true, steering: 'normal' as SteeringId, effects: true, comfort: true, sound: true };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('xrflight') ?? '{}')); } catch { /* storage unavailable or corrupt */ }
 if (!(settings.time in TIMES)) settings.time = 'morning';
+if (!PLANE_IDS.includes(settings.plane)) settings.plane = 'trainer';
+if (!(settings.steering in STEERING)) settings.steering = 'normal';
 const save = () => { try { localStorage.setItem('xrflight', JSON.stringify(settings)); } catch { /* private mode */ } };
 
 async function main() {
@@ -44,8 +50,10 @@ async function main() {
   scene.add(terrain.mesh, trees.group, structures.group, sky, clouds.mesh);
 
   const ac = new Aircraft(data), ctl = new ControlSystem(), pilot = newPilotInput(), audio = new FlightAudio();
+  const guns = new Gunnery(data), gunView = new GunneryView(), fx = new SpeedFx(); scene.add(gunView.group, fx.group); ctl.steering = STEERING[settings.steering];
   ac.wind.set(1.6, 0, 2.6);
   const model = new AircraftModel(noise, terrain.uniforms.uSurf, terrain.uniforms.uMat); scene.add(model.group);
+  const setPlane = () => { const s = (ac.spec = PLANES[settings.plane]), u = terrain.uniforms; model.setPlane(s); u.uAcWing.value.fromArray(s.shadow[0]); u.uAcBody.value.fromArray(s.shadow[1]); }; setPlane();
   const seat = new Group(); model.group.add(seat);
   const camera = new PerspectiveCamera(72, innerWidth / innerHeight, 0.06, 120000); camera.rotation.order = 'YXZ'; seat.add(camera);
   const chase = new PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 120000); scene.add(chase);
@@ -70,23 +78,26 @@ async function main() {
   };
 
   // ---- flight state
-  let state: 'title' | 'flying' | 'paused' | 'crashed' = 'title', parked = true, crashT = 0, now = 0, external = false, hintUntil = 0;
+  let state: 'title' | 'flying' | 'paused' | 'crashed' = 'title', parked = true, crashT = 0, now = 0, external = false, hintUntil = 0, wasSuper = false;
   const hint = (t: string, s = 4) => { $('hint').textContent = t; $('hint').hidden = false; hintUntil = now + s; };
-  const seedTrim = () => { pilot.trim = trimForSpeed(Math.max(40, ac.ias)); };
+  const seedTrim = () => { pilot.trim = trimForSpeed(Math.max(ac.spec.slow, ac.ias), ac.spec); };
   const reset = () => {
     Object.assign(pilot, newPilotInput()); ctl.assist = settings.assist; ctl.reset(); Object.assign(ac.surf, { elevator: 0, aileron: 0, rudder: 0, flaps: 0 }); ac.omega.set(0, 0, 0);
     if (settings.start === 'runway') { ac.reset(0, RUNWAY.elev + 1.075, RUNWAY.halfLen - 45, 0, 0); ac.power = 0; ac.rpm = 700; parked = true; pilot.flapNotch = 1; ac.surf.flaps = 0.5; }
-    else { ac.reset(1400, 760, 4200, 338, 62); pilot.throttle = 0.6; ac.power = 0.6; ac.rpm = 2200; parked = false; seedTrim(); }
-    crashT = 0;
+    else { ac.reset(1400, 760, 4200, 338, ac.spec.cruise); ac.ias = ac.spec.cruise; pilot.throttle = 0.6; ac.power = 0.6; ac.rpm = 2200; parked = false; seedTrim(); ctl.reset(pilot.trim * 0.5, true); }
+    crashT = 0; wasSuper = false; guns.reset(ac); fx.reset();
   };
 
   // ---- options, shared by the page and the in-headset menu
   const cycle = <T,>(l: T[], v: T) => l[(l.indexOf(v) + 1) % l.length], onOff = (b: boolean) => (b ? 'On' : 'Off');
   const setAssist = (v: boolean) => { settings.assist = ctl.assist = v; if (!v) seedTrim(); save(); };
   const opts: MenuItem[] = [
+    { label: 'Aircraft', value: () => ac.spec.name, run: () => { settings.plane = cycle(PLANE_IDS, settings.plane); setPlane(); save(); reset(); } },
     { label: 'Time of day', value: () => TIMES[settings.time].name, run: () => { settings.time = cycle(Object.keys(TIMES), settings.time); setTime(); save(); } },
     { label: 'Start from', value: () => (settings.start === 'runway' ? 'Runway' : 'In the air'), run: () => { settings.start = cycle(['runway', 'air'], settings.start); save(); reset(); } },
     { label: 'Stability assist', value: () => onOff(settings.assist), run: () => setAssist(!settings.assist) },
+    { label: 'Steering', value: () => STEERING[settings.steering].name, run: () => { settings.steering = cycle(Object.keys(STEERING) as SteeringId[], settings.steering); ctl.steering = STEERING[settings.steering]; save(); } },
+    { label: 'Speed effects', value: () => onOff(settings.effects), run: () => { settings.effects = !settings.effects; save(); } },
     { label: 'Comfort vignette (VR)', value: () => onOff(settings.comfort), run: () => { settings.comfort = !settings.comfort; save(); } },
     { label: 'Sound', value: () => onOff(settings.sound), run: () => { settings.sound = !settings.sound; audio.muted = !settings.sound; save(); } },
   ];
@@ -118,7 +129,7 @@ async function main() {
   addEventListener('visibilitychange', () => { if (document.hidden && !renderer.xr.isPresenting) setPaused(true); });
 
   const begin = () => { audio.start(); if (state === 'title') reset(); state = 'flying'; $('ui').hidden = true; menu.show(false); };
-  $('fly').onclick = () => { begin(); $('menuKey').hidden = false; ($('fly') as HTMLElement).blur(); hint(settings.start === 'runway' ? 'Hold Shift for full throttle, then pull back gently (Down or S) at 60 knots' : 'You have control. Arrows or WASD to fly', 8); };
+  $('fly').onclick = () => { begin(); $('menuKey').hidden = false; ($('fly') as HTMLElement).blur(); hint(settings.start === 'runway' ? `Hold Shift for full throttle, then pull back gently (Down or S) at ${ac.spec.rotate} knots${ac.spec.engine.boost ? '. X for boost' : ''}. Space to shoot` : `You have control. Arrows or WASD to fly${ac.spec.engine.boost ? ', Shift for throttle, X for boost' : ''}, Space to shoot`, 8); };
   $('menuKey').onclick = () => actions.menu();
   $('vr').onclick = async () => {
     try {
@@ -153,33 +164,40 @@ async function main() {
     }
 
     // Input
-    pilot.pitch = pilot.roll = pilot.yaw = pilot.brake = 0; const thr = pilot.throttle;
+    pilot.pitch = pilot.roll = pilot.yaw = pilot.brake = pilot.trigger = pilot.boost = pilot.fire = 0; const thr = pilot.throttle;
     if (state === 'flying' || state === 'crashed') desk.update(dt, pilot);
     xr.update(dt, pilot, state !== 'flying'); menu.update(xr);
     const c = (v: number, a = -1) => Math.max(a, Math.min(1, v)); pilot.pitch = c(pilot.pitch); pilot.roll = c(pilot.roll); pilot.yaw = c(pilot.yaw); pilot.throttle = c(pilot.throttle, 0); pilot.trim = c(pilot.trim);
     if (state !== 'flying') pilot.throttle = thr;
+    resolveTrigger(pilot, ac.spec);
     if (pilot.throttle > 0.25) parked = false; if (parked) pilot.brake = 1;
 
     // Simulation
     if (state === 'flying') {
-      ctl.update(dt, ac, pilot); ac.update(dt);
+      ctl.update(dt, ac, pilot); ac.update(dt); guns.update(dt, ac, pilot.fire > 0.4);
+      for (const e of guns.events) if (e.kind === 'shot') { audio.shot(); xr.pulse(0.4, 25, 'right'); } else if (e.kind === 'pop') { audio.pop(); xr.pulse(0.8, 70); if (!presenting) hint(`Hit! ${guns.score}`, 1.2); }
+      if (ac.mach > 1.005 && !wasSuper) { wasSuper = true; audio.boom(); xr.pulse(1, 220); if (!presenting) hint('Supersonic!', 2.5); } else if (ac.mach < 0.97) wasSuper = false;
       if (ac.touchdown > 0.3) { audio.thump(ac.touchdown); xr.pulse(Math.min(1, 0.3 + ac.touchdown * 0.35), 90); }
-      buzz -= dt; if (buzz <= 0) { const b = ac.stall > 0.25 ? 0.5 * ac.stall + 0.15 : ac.onGround && ac.groundSpeed > 4 ? Math.min(0.18, ac.groundSpeed * 0.006) : 0; if (b) xr.pulse(b, 55, 'right'); buzz = 0.06; }
+      buzz -= dt; if (buzz <= 0) { const b = ac.stall > 0.25 ? 0.5 * ac.stall + 0.15 : ac.onGround && ac.groundSpeed > 4 ? Math.min(0.18, ac.groundSpeed * 0.006) : ac.boost * 0.22; if (b) xr.pulse(b, 55, 'right'); buzz = 0.06; }
       if (ac.crashed) { state = 'crashed'; crashT = 0; audio.thump(3); xr.pulse(1, 250); if (!presenting) hint(`${ac.crashed}. Restarting…`, 2.6); }
     } else if (state === 'crashed') { crashT += dt; if (crashT > 2.4) { reset(); state = 'flying'; } }
     audio.update(ac, state === 'flying');
 
     // Aircraft and cameras
-    model.group.position.copy(ac.pos); model.group.quaternion.copy(ac.quat); model.update(ac, pilot, dt); model.gauges.update(ac, pilot, ctl.assist, parked, dt, now);
+    model.group.position.copy(ac.pos); model.group.quaternion.copy(ac.quat); model.update(ac, pilot, dt, now); model.gauges.update(ac, pilot, ctl.assist, parked, dt, now, guns.score);
     const title = state === 'title', out = !presenting && (external || title); model.setExternal(out); let cam = camera;
     if (out) {
-      cam = chase; const a = ac.attitude(), h = title ? now * 0.05 + 2.4 : -a.heading + cy, d = title ? 9.5 : 11, p = title ? 0.11 : cp;
+      cam = chase; const a = ac.attitude(), h = title ? now * 0.05 + 2.4 : -a.heading + cy, d = (title ? 9.5 : 11 + ac.boost * 1.5) * ac.spec.size, p = title ? 0.11 : cp;
       chase.position.set(Math.sin(h) * Math.cos(p) * d, Math.sin(p) * d + 0.8, Math.cos(h) * Math.cos(p) * d).add(ac.pos); chase.position.y = Math.max(chase.position.y, data.height(chase.position.x, chase.position.z) + 0.6); tmp.copy(ac.pos);
       if (title) { tmp.x -= Math.cos(h) * 2.6; tmp.z += Math.sin(h) * 2.6; tmp.y += 0.5; } chase.lookAt(tmp); chase.updateMatrixWorld(); eye.copy(chase.position); chase.getWorldDirection(fwd);
     } else {
+      // On screen, speed widens the view a little. Never in a headset, where the view must match the real one.
+      if (!presenting && state === 'flying') { const f = 72 + Math.min(10, (ac.airspeed / 330) * 10) + ac.boost * 6; if (Math.abs(f - camera.fov) > 0.05) { camera.fov += (f - camera.fov) * Math.min(1, dt * 3); camera.updateProjectionMatrix(); } }
       if (!presenting) { eye.copy(camera.position).add(seat.position); fwd.set(0, 0, -1).applyQuaternion(camera.quaternion); }
       veil.position.copy(eye); vu.uDir.value.copy(fwd); eye.applyQuaternion(ac.quat).add(ac.pos); veil.position.copy(eye); fwd.applyQuaternion(ac.quat); vu.uDir.value.copy(fwd);
     }
+
+    gunView.update(guns, ac, eye, state === 'flying' ? dt : 0, state === 'flying' || state === 'paused'); fx.update(ac, eye, state === 'flying' ? dt : 0, settings.effects && !title);
 
     // Vignette follows felt rotation, quick to close and slow to open.
     const rot = Math.hypot(ac.omega.x * 1.1, ac.omega.y, ac.omega.z * 0.75), wantV = presenting && settings.comfort && state === 'flying' ? Math.min(1, Math.max(0, (rot - 0.22) / 1.1)) : 0;
@@ -191,7 +209,7 @@ async function main() {
     terrain.uniforms.uAcPos.value.copy(ac.pos); terrain.uniforms.uAcInv.value.setFromMatrix4(m4.makeRotationFromQuaternion(hq.copy(ac.quat).conjugate())); const agl = ac.pos.y - data.height(ac.pos.x, ac.pos.z); terrain.uniforms.uAcLow.value = Math.max(0, 1 - agl / 220);
     lit += (terrain.sunAt(ac.pos.x, ac.pos.y, ac.pos.z) * (1 - U.uInCloud.value * 0.9) - lit) * Math.min(1, dt * 3);
     const E = U.uSunE.value, I = Math.max(E.r, E.g, E.b); sun.color.setRGB(E.r / I, E.g / I, E.b / I); sun.intensity = I * lit;
-    const s = out ? 4.6 : 1.5, sc = sun.shadow.camera; if (sc.right !== s) { sc.left = sc.bottom = -s; sc.right = sc.top = s; sc.updateProjectionMatrix(); sun.shadow.normalBias = out ? 0.03 : 0.012; }
+    const s = out ? 4.6 * ac.spec.size : 1.5, sc = sun.shadow.camera; if (sc.right !== s) { sc.left = sc.bottom = -s; sc.right = sc.top = s; sc.updateProjectionMatrix(); sun.shadow.normalBias = out ? 0.03 : 0.012; }
     sun.target.position.set(0, 0.3, out ? 0.6 : 0.1).applyQuaternion(ac.quat).add(ac.pos); sun.position.copy(U.uSunDir.value).multiplyScalar(7).add(sun.target.position);
     if (!$('hint').hidden && now > hintUntil) $('hint').hidden = true;
     lastV.copy(ac.vel); renderer.render(scene, cam);
@@ -202,7 +220,7 @@ async function main() {
   $<HTMLButtonElement>('vr').disabled = !vrOk; $<HTMLButtonElement>('fly').disabled = false;
   $('status').textContent = vrOk ? 'A light aircraft, a mountainous island, and a runway to come back to.' : window.isSecureContext ? 'No VR headset found, so this will run on screen. Open the page in your headset browser to fly in VR.' : 'VR needs an https address or localhost. You can still fly on screen.';
   renderer.setAnimationLoop(frame);
-  if (import.meta.env.DEV) { const { runDevPose, runXrTest } = await import('./dev.ts'); if (params.has('emulate')) runXrTest({ ac, pilot, seat, camera, menuOpen: () => menu.open, getState: () => state, settings }); runDevPose({ ac, pilot, settings, camera, renderer, setTime, start: () => { begin(); }, freeze: () => { state = 'paused'; }, setExternal: (v) => { external = v; } }); }
+  if (import.meta.env.DEV) { const { runDevPose, runXrTest } = await import('./dev.ts'); if (params.has('emulate')) runXrTest({ ac, pilot, seat, camera, menuOpen: () => menu.open, getState: () => state, settings }); runDevPose({ ac, pilot, settings, camera, renderer, setTime, setPlane, guns, start: () => { begin(); }, freeze: () => { state = 'paused'; }, setExternal: (v) => { external = v; } }); }
   if (import.meta.env.DEV) Object.assign(window, { sim: { ac, ctl, pilot, settings, renderer, camera, seat, model, menu, setTime, reset, clouds, terrain, data, get state() { return state; }, hold: (v: boolean) => { state = v ? 'paused' : 'flying'; } } });
 }
 

@@ -32,21 +32,21 @@ export class DesktopInput {
     a.pitch = ease(a.pitch, (k('ArrowDown', 'KeyS') - k('ArrowUp', 'KeyW')) * 0.8); a.roll = ease(a.roll, (k('ArrowRight', 'KeyD') - k('ArrowLeft', 'KeyA')) * 0.8); a.yaw = ease(a.yaw, k('KeyE') - k('KeyQ'));
     p.pitch += a.pitch; p.roll += a.roll; p.yaw += a.yaw;
     p.throttle += (k('ShiftLeft', 'ShiftRight', 'PageUp') - k('ControlLeft', 'KeyZ', 'PageDown')) * dt * 0.6;
-    p.trim += (k('BracketRight') - k('BracketLeft')) * dt * 0.3; p.brake = Math.max(p.brake, k('KeyB', 'Space'));
+    p.trim += (k('BracketRight') - k('BracketLeft')) * dt * 0.3; p.brake = Math.max(p.brake, k('KeyB')); p.trigger = Math.max(p.trigger, k('KeyX')); p.fire = Math.max(p.fire, k('Space'));
 
     for (const g of navigator.getGamepads?.() ?? []) {
       if (!g?.connected) continue;
       const b = g.buttons.map((x) => x.pressed), was = this.prev.get(g.index) ?? b, hit = (i: number) => b[i] && !was[i]; this.prev.set(g.index, b);
       if (g.mapping === 'standard') {
         p.roll += curve(g.axes[2] ?? 0); p.pitch += curve(g.axes[3] ?? 0); p.yaw += curve(g.axes[0] ?? 0); p.throttle -= curve(g.axes[1] ?? 0) * dt * 0.8;
-        p.brake = Math.max(p.brake, g.buttons[6]?.value ?? 0, g.buttons[7]?.value ?? 0); p.trim += ((b[13] ? 1 : 0) - (b[12] ? 1 : 0)) * dt * 0.3;
+        p.trigger = Math.max(p.trigger, g.buttons[6]?.value ?? 0); p.fire = Math.max(p.fire, g.buttons[7]?.value ?? 0); p.trim += ((b[13] ? 1 : 0) - (b[12] ? 1 : 0)) * dt * 0.3;
         if (hit(0)) this.act.flaps(1); if (hit(1)) this.act.flaps(-1); if (hit(3)) this.act.camera(); if (hit(9)) this.act.menu(); if (hit(8)) this.act.recenter();
       } else if (g.mapping === '' && g.axes.length >= 3) {
         // Typical joystick layout: X roll, Y pitch, then twist (5 or 2) and a throttle slider (6 or 3).
         const big = g.axes.length >= 7; p.roll += curve(g.axes[0], 0.03, 0.3); p.pitch += curve(g.axes[1], 0.03, 0.3); p.yaw += curve(g.axes[big ? 5 : 2] ?? 0, 0.1, 0.4);
         const t = g.axes[big ? 6 : 3], l = this.lastThrottle.get(g.index) ?? t;
         if (t !== undefined) { if (Math.abs(t - l) > 0.01) { p.throttle = (1 - t) / 2; this.lastThrottle.set(g.index, t); } else if (!this.lastThrottle.has(g.index)) this.lastThrottle.set(g.index, t); }
-        if (b[0]) p.brake = 1; if (hit(1)) this.act.recenter(); if (hit(2)) this.act.flaps(1); if (hit(3)) this.act.flaps(-1);
+        if (b[0]) p.fire = 1; if (b[4]) p.trigger = 1; if (hit(1)) this.act.recenter(); if (hit(2)) this.act.flaps(1); if (hit(3)) this.act.flaps(-1);
       }
     }
   }

@@ -108,7 +108,7 @@ export class XRControls {
       if (h.left) { pi.yaw += curve(ax, 0.15); if (!h.held) pi.throttle -= curve(ay, 0.2) * dt * 0.7; }
       else if (h.held) pi.trim += curve(ay, 0.4) * dt * 0.25;
       else { pi.roll += curve(ax, 0.1); pi.pitch += curve(ay, 0.1); }
-      pi.brake = Math.max(pi.brake, trig > 0.1 ? trig : 0);
+      if (h.left) pi.trigger = Math.max(pi.trigger, trig > 0.1 ? trig : 0); else pi.fire = Math.max(pi.fire, trig);
     }
     if (!stickHeld) { const k = Math.min(1, dt * 10); this.stick.pitch -= this.stick.pitch * k; this.stick.roll -= this.stick.roll * k; }
     pi.pitch += this.stick.pitch; pi.roll += this.stick.roll;
